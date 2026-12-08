@@ -6,8 +6,8 @@ from fastapi import FastAPI
 
 from . import db as dbmod
 from .config import get_settings
-from . import clickhouse
-from .routers import agent_api, agents, auth, devices, tenants, users
+from . import clickhouse, jobs
+from .routers import agent_api, agents, auth, dashboard, devices, logs, tenants, users, ws
 from .seed import seed
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -33,12 +33,15 @@ async def lifespan(app: FastAPI):
     if get_settings().seed_demo:
         async with dbmod.SessionLocal() as session:
             await seed(session)
+    tasks = jobs.start()
     yield
+    for t in tasks:
+        t.cancel()
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="NetWatch Central API", version="0.1.0", lifespan=lifespan)
-    for r in (auth, tenants, devices, users, agents, agent_api):
+    for r in (auth, tenants, devices, users, agents, agent_api, logs, dashboard, ws):
         app.include_router(r.router)
 
     @app.get("/api/health")
