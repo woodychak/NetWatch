@@ -237,6 +237,19 @@ services:
     networks: { simnet: { ipv4_address: 10.89.0.22 } }
     logging: *logging
 
+  # ---------------- Mock websites for URL monitoring (SPEC §5) ----------------
+  mock-web:
+    build: { context: ./mockweb }
+    environment:
+      EXPIRING_CERT_DAYS: "7"
+    ports:
+      - "127.0.0.1:${MOCKWEB_PORT:-8090}:8090"   # control panel only
+    networks:
+      simnet:
+        ipv4_address: 10.89.0.30
+        aliases: [shop.acme.test, api.acme.test, portal.acme.test, intranet.globex.test]
+    logging: *logging
+
 volumes:
   certs:
   collector-hk-data:
