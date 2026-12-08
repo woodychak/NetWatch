@@ -78,13 +78,24 @@ services:
     networks: [core]
     logging: *logging
 
+  web:
+    build: { context: ./web }
+    ports:
+      - "127.0.0.1:${NETWATCH_HTTP_PORT:-8080}:80"
+    volumes: [certs:/certs:ro]
+    depends_on:
+      central-api: { condition: service_healthy }
+    networks: [core, edge]
+    logging: *logging
+
 volumes:
   certs:
   pgdata:
   chdata:
 
 networks:
-  core:
+  core:      # web <-> central-api <-> databases / mailpit
+  edge:      # collectors -> web:8443 (outbound mTLS); collectors cannot reach central-api directly
   simnet:
     ipam:
       config:
