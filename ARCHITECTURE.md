@@ -1,6 +1,6 @@
 # NetWatch MVP — 架構、技術選擇及目錄結構
 
-> 本文件為開工前提出的設計，對應 `SPEC.md` 第 3 節的 MVP 範圍。
+> 本文件為開工前提出的設計，對應 `SPEC.md` 第 3 節的 MVP 範圍，以及第 5 節新增的網站可用性監測（Website / URL Monitoring）。
 > 所有元件只在本機 `docker compose up` 運行，只連接模擬設備（simulated devices）。
 
 ## 1. 總覽
@@ -21,12 +21,14 @@
                  │  ├─ syslog UDP/TCP :5514, TLS :6514   （絕不使用 514）        │
                  │  ├─ SNMP v2c/v3 poller   ──UDP:161──▶ 模擬 Cisco/FortiGate   │
                  │  ├─ Redfish poller       ──HTTP──▶   模擬 iDRAC/iLO/XCC      │
+                 │  ├─ URL checker (HTTP/HTTPS + SSL 到期) ──▶ mock websites     │
                  │  ├─ SQLite 本地緩衝 (斷線不丟 log)                            │
                  │  └─ forwarder / heartbeat / config pull                      │
                  └────────────────────────────▲───────────────────────────────┘
                                               │ syslog / SNMP / Redfish（只在 docker 內部網絡）
                  ┌─────────────── simulator 容器（每部模擬設備一個固定 IP） ───────────────┐
                  │ sim-cisco-sw  sim-fortigate  sim-idrac  sim-ilo  sim-xcc  sim-cisco-rtr │
+                 │ mock-web（多個 mock websites，可切換 up/down；含 SSL 快將到期網站）    │
                  └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -84,7 +86,23 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 - SMTP 設定頁（host、port、TLS 模式 none/starttls/ssl、帳號、密碼、寄件人）＋「發送測試電郵」。
 - **安全**：`SMTP_ALLOWED_HOSTS=mailpit`（開發預設）— 後端拒絕任何非 allowlist 的 SMTP host，所以即使 UI 輸入其他 host，郵件也只會到本地 Mailpit。Seed 資料只用 `example.com`／`*.test` 保留網域。
 
-### 3.5 審計日誌
+### 3.5 網站可用性監測（SPEC 第 5 節）
+- **資料模型**：`url_monitors`（屬於某 site）：`url`（http/https）、`interval_seconds`（預設 60）、`timeout_seconds`、`expected_status`、可選 `keyword`、`down_threshold_seconds`（預設 300）、`ssl_warn_days`（預設 14）、`verify_tls`、`enabled`；狀態欄位：`status`（up / failing / down / unknown）、`down_since`、`down_alerted`、`last_response_ms`、`last_error`、`ssl_expires_at`、`ssl_alerted_for`。
+- **由 collector 執行**：URL 清單隨 site 設定下發（與設備同一 `config_version` 機制），所以客戶內部網站也可監測。每個 URL 按自己的 interval 檢查：發 HTTP(S) 請求 → 比對 status code 及 keyword → 記錄 response time；HTTPS 另做一次 TLS handshake 讀取 certificate `notAfter`（即使憑證無效亦可讀取）。結果放入同一 SQLite 緩衝，以 mTLS 回傳。
+- **中央狀態機**（防誤報）：
+  1. 檢查失敗 → `failing`，記錄 `down_since`（第一次失敗時間），儀表板即時顯示，但**不發告警**。
+  2. 連續失敗持續 ≥ `down_threshold_seconds` → `down`，觸發 `website_down` 告警（email）。
+  3. 之後首次成功 → `up`；若之前已發 down 告警，發送 **"recovered" 通知**，內容包括 downtime 時長（`now - down_since`）。短暫中斷（未達門檻）不發任何通知。
+- **SSL 到期提醒**：`ssl_expires_at - now ≤ ssl_warn_days` 時觸發 `ssl_expiry` 告警；每個到期日只提醒一次（`ssl_alerted_for`），憑證更新後自動重置。
+- **歷史及統計**：每次檢查寫入 ClickHouse `url_checks`（ts、monitor、ok、status_code、response_ms、error）；API 提供 response time 時間序列及 24h / 7d uptime %。
+- **通知**：沿用現有 email 引擎及 tenant / site / rule 三層收件人；新增規則類型 `website_down`（含 recovered）及 `ssl_expiry`，seed 預設各一條全域規則。
+- **Dashboard**：「Websites」頁顯示每個網站 up/down、response time 圖表、uptime %、SSL 剩餘日數；狀態變化經 WebSocket 推送。
+- **模擬環境**：`mock-web` 容器（固定 IP，在 `simnet` 內）提供多個 mock websites：
+  - `shop`（HTTP）、`portal`（HTTPS，憑證有效期長）、`api`（HTTP，回傳含關鍵字的 JSON，可切換為「內容錯誤」）— 均可切換 up / down / slow；
+  - `expiring`（HTTPS，啟動時生成**7 日後到期**的憑證）。
+  - 控制頁面 / API 綁定 `127.0.0.1:8090`（例如 `curl -X POST localhost:8090/api/sites/shop/down`）。
+
+### 3.6 審計日誌
 登入（成功/失敗）、所有新增/修改/刪除、SMTP 設定變更、測試電郵、token 產生、agent 撤銷等，寫入 PostgreSQL `audit_logs`，admin 可在 UI 查看。
 
 ## 4. RBAC
@@ -105,6 +123,7 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 |------|-----------|------|
 | web (UI + API) | `127.0.0.1:8080` | 瀏覽器入口 |
 | Mailpit UI | `127.0.0.1:8025` | 查看測試電郵 |
+| mock-web 控制頁 | `127.0.0.1:8090` | 切換 mock websites up/down |
 | collector-hk syslog | `127.0.0.1:5514/udp`、`127.0.0.1:5514/tcp`、`127.0.0.1:6514/tcp`(TLS) | 可從 Mac 用 `logger` 發測試 syslog |
 | 其他（Postgres、ClickHouse、8443 mTLS、SNMP 161、Redfish） | 不對外 | 只在 docker 內部網絡 |
 
@@ -133,10 +152,12 @@ NetWatch/
 │   │   ├── clickhouse.py       # log 寫入/查詢、schema
 │   │   ├── realtime.py         # WebSocket hub
 │   │   ├── alerting.py         # 告警引擎（keyword / offline / cooldown）
+│   │   ├── webmon.py           # URL 監測狀態機（down 門檻、recovered、SSL 提醒）
 │   │   ├── notify.py           # SMTP 發送、收件人解析、allowlist
 │   │   ├── audit.py, seed.py, jobs.py
 │   │   └── routers/            # auth, tenants, sites, devices, agents, agent_api,
-│   │                           # logs, alerts, settings, users, audit, dashboard, ws
+│   │                           # logs, alerts, settings, users, audit, dashboard, ws,
+│   │                           # monitors (URL monitoring)
 │   └── tests/
 ├── collector/                  # Site collector/agent
 │   ├── Dockerfile, requirements.txt
@@ -147,6 +168,7 @@ NetWatch/
 │   │   ├── syslog_parse.py     # RFC3164 / RFC5424 / octet-counting
 │   │   ├── syslog_server.py    # UDP/TCP/TLS listeners
 │   │   ├── snmp_poller.py, redfish_poller.py
+│   │   ├── url_checker.py      # 網站可用性 + SSL 到期檢查
 │   │   └── forwarder.py        # 批次上傳 + heartbeat + config pull
 │   └── tests/
 ├── simulator/                  # 模擬設備
@@ -156,15 +178,34 @@ NetWatch/
 │       ├── snmp_agent.py          # 動態 SNMP responder
 │       ├── redfish.py             # Redfish API
 │       └── syslog_sender.py       # UDP/TCP/TLS 發送、故障注入
+├── mockweb/                    # mock websites（可切換 up/down、SSL 快將到期）
+│   ├── Dockerfile
+│   └── mockweb/main.py
 ├── web/                        # 前端
 │   ├── Dockerfile (node build → nginx), nginx.conf
-│   └── src/ (pages: Login, Dashboard, Devices, Logs, Alerts, Agents, Settings, Users, Audit)
+│   └── src/ (pages: Login, Dashboard, Devices, Websites, Logs, Alerts, Agents, Settings, Users, Audit)
 └── scripts/
     ├── smoke.sh                # 端到端檢查
     └── send-test-syslog.sh     # 從 Mac 發測試 syslog 到 5514
 ```
 
-## 7. MVP 刻意不做（日後階段）
+## 7. 模組計劃（每完成一個模組 git commit 一次）
+
+1. ✅ ARCHITECTURE.md
+2. ✅ Compose 骨架＋內部 PKI（certs-init、Postgres、ClickHouse、Mailpit）
+3. 中央後端核心：models、認證、RBAC、tenant/site/device CRUD、審計日誌、seed
+4. Agent 註冊＋mTLS ingest API＋nginx（ClickHouse 寫入、heartbeat、設定下發）
+5. Log 搜尋＋CSV 匯出、實時 WebSocket、設備狀態追蹤
+6. 告警引擎＋Email（SMTP 設定、測試電郵、tenant/site/rule 收件人、Mailpit 鎖定）
+7. **網站監測（中央）**：url_monitors CRUD、狀態機、recovered 通知、SSL 提醒、uptime / response time API
+8. Collector：enrol、syslog UDP/TCP/TLS、SQLite 緩衝、forwarder、heartbeat
+9. Collector：SNMP + Redfish poller、**URL checker**
+10. 模擬設備（SNMP / Redfish / syslog）
+11. **mock-web**（可切換 mock websites、SSL 快將到期網站）
+12. 前端 React（含 Websites 儀表板）
+13. 測試、smoke script、README
+
+## 8. MVP 刻意不做（日後階段）
 
 - SNMP traps、IPMI 後備、FortiGate REST API、Teams webhook（資料模型已預留 channel 欄位）。
 - Collector 本地保存及搜尋模式（log 不出 DC）。
