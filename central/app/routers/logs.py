@@ -138,11 +138,21 @@ async def export_csv(f: Filters = Depends(), user: User = Depends(current_user),
 @router.get("/histogram")
 async def histogram(f: Filters = Depends(), user: User = Depends(current_user)):
     where, params = build_where(user, **f.kw)
-    span = (params["end"] - params["start"]).total_seconds()
-    bucket = max(60, int(span / 60))
+    # size buckets on the span that actually has data, so a fresh install still gets a useful chart
+    first = (await clickhouse.query(f"SELECT min(ts), count() FROM logs WHERE {where}", params)).result_rows[0]
+    start = params["start"]
+    if first[1] and first[0]:
+        start = max(start, first[0].replace(tzinfo=timezone.utc) if first[0].tzinfo is None else first[0])
+    span = (params["end"] - start).total_seconds()
+    bucket = max(10, int(span / 60))
     res = await clickhouse.query(
         f"SELECT toStartOfInterval(ts, INTERVAL {bucket} SECOND) AS b, countIf(severity <= 3), count() "
         f"FROM logs WHERE {where} GROUP BY b ORDER BY b", params)
-    return {"bucket_seconds": bucket,
-            "items": [{"t": b.replace(tzinfo=timezone.utc).isoformat(), "errors": e, "total": t}
-                      for b, e, t in res.result_rows]}
+    got = {int(b.replace(tzinfo=timezone.utc).timestamp()): (e, t) for b, e, t in res.result_rows}
+    first_b = int(start.timestamp()) // bucket * bucket
+    last_b = int(params["end"].timestamp()) // bucket * bucket
+    items = []
+    for ts in range(first_b, last_b + 1, bucket):  # zero-fill empty buckets
+        e, t = got.get(ts, (0, 0))
+        items.append({"t": datetime.fromtimestamp(ts, timezone.utc).isoformat(), "errors": e, "total": t})
+    return {"bucket_seconds": bucket, "items": items[-400:]}

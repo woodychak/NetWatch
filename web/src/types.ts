@@ -1,0 +1,32 @@
+export type Role = "admin" | "viewer";
+export interface Me { id: number; email: string; full_name: string; role: Role; tenant_id: number | null; tenant_name: string | null }
+export interface Tenant { id: number; name: string; retention_days: number }
+export interface Site { id: number; tenant_id: number; tenant_name: string | null; name: string; location: string; config_version: number }
+export interface Device {
+  id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null;
+  name: string; ip: string; vendor: string; device_type: string; model: string;
+  poll_snmp: boolean; snmp_version: "2c" | "3"; snmp_port: number; snmp_community_set: boolean; snmp_v3_username: string | null;
+  poll_redfish: boolean; redfish_url: string | null; redfish_username: string | null; redfish_password_set: boolean; redfish_verify_tls: boolean;
+  status: string; status_reason: string; status_changed_at: string | null; last_seen: string | null; last_poll: string | null;
+  metrics: Record<string, any>;
+}
+export interface Agent {
+  id: number; site_id: number; site_name: string | null; tenant_name: string | null; name: string; hostname: string; version: string;
+  status: string; last_heartbeat: string | null; buffer_depth: number; cert_fingerprint: string | null; cert_expires_at: string | null;
+  config_version_applied: number; enrolled_at: string; info: Record<string, any>;
+}
+export interface LogRow {
+  ts: string; tenant_id: number; site_id: number; site_name: string | null; device_id: number | null; device_name: string | null;
+  source_ip: string; hostname: string; app_name: string; severity: number; severity_name: string; message: string;
+}
+export interface AlertEvent {
+  id: number; rule_id: number | null; tenant_id: number; site_id: number | null; device_id: number | null; title: string; message: string;
+  severity: string; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null; created_at: string;
+}
+export interface Monitor {
+  id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null; name: string; url: string;
+  interval_seconds: number; timeout_seconds: number; expected_status: number; keyword: string | null; down_threshold_seconds: number;
+  ssl_warn_days: number; verify_tls: boolean; enabled: boolean; status: string; down_since: string | null; down_alerted: boolean;
+  last_check: string | null; last_status_code: number | null; last_response_ms: number | null; last_error: string;
+  ssl_expires_at: string | null; ssl_issuer: string; uptime_24h?: number | null; uptime_7d?: number | null; avg_response_ms_24h?: number | null;
+}

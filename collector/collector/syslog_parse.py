@@ -56,6 +56,11 @@ def parse(data: bytes | str, source_ip: str, transport: str = "udp", now: dateti
         if kv.get("level") in FORTI_LEVELS and not m:
             out["severity"] = FORTI_LEVELS[kv["level"]]
         parts = [kv[k] for k in ("logdesc", "msg") if kv.get(k)]
+        if len(parts) == 2 and parts[1].lower().startswith(parts[0].lower()):
+            parts = [parts[1]]  # msg already starts with the description
+        if not parts and kv.get("type") == "traffic":
+            parts = [f"traffic {kv.get('action', '')}: {kv.get('srcip', '?')}:{kv.get('srcport', '')} -> "
+                     f"{kv.get('dstip', '?')}:{kv.get('dstport', '')} {kv.get('service', '')}".strip()]
         extra = " ".join(f"{k}={kv[k]}" for k in ("type", "subtype", "srcip", "dstip", "action") if kv.get(k))
         out["message"] = (": ".join(dict.fromkeys(parts)) + (f" ({extra})" if extra else "")) or text
         return _finish(out)

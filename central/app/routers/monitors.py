@@ -73,7 +73,12 @@ async def history(monitor_id: int, hours: int = Query(24, ge=1, le=24 * 7), user
                   db: AsyncSession = Depends(get_db)):
     """Response-time series + per-bucket availability for charts."""
     m, *_ = await _get(db, user, monitor_id)
-    bucket = max(60, hours * 3600 // 120)
+    first = (await clickhouse.query(
+        f"SELECT dateDiff('second', min(ts), now()), count() FROM url_checks WHERE monitor_id = {{mid:UInt32}} "
+        f"AND ts > now() - INTERVAL {hours} HOUR", {"mid": m.id})).result_rows[0]
+    span = min(hours * 3600, first[0]) if first[1] else hours * 3600
+    # never finer than the check interval, at most ~120 points
+    bucket = max(m.interval_seconds, int(span // 120), 30)
     res = await clickhouse.query(
         f"SELECT toStartOfInterval(ts, INTERVAL {bucket} SECOND) AS b, avgIf(response_ms, ok = 1), "
         f"maxIf(response_ms, ok = 1), sum(ok), count() FROM url_checks "

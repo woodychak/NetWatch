@@ -45,3 +45,10 @@ def test_frame_decoder_octet_and_lf():
     frames = d.feed(f"{len(a)} ".encode() + a + b"<13>plain line\n<14>par")
     assert frames == [a, b"<13>plain line"]
     assert d.feed(b"tial\n") == [b"<14>partial"]
+
+
+def test_fortigate_traffic_readable():
+    r = parse('<189>date=2026-12-08 time=11:00:00 devname="hk-fw01" logid="0000000013" type="traffic" '
+              'subtype="forward" level="notice" srcip=10.10.1.5 srcport=50000 dstip=203.0.113.10 dstport=443 '
+              'action="deny" service="HTTPS"', "10.89.0.12")
+    assert r["message"].startswith("traffic deny: 10.10.1.5:50000 -> 203.0.113.10:443 HTTPS")
