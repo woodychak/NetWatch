@@ -49,6 +49,8 @@ async def enroll(body: EnrollIn, request: Request, db: AsyncSession = Depends(ge
     site = await db.get(Site, tok.site_id)
     # Re-enrolment of an agent with the same name in the same site replaces its certificate.
     agent = (await db.execute(select(Agent).where(Agent.site_id == site.id, Agent.name == body.name))).scalar_one_or_none()
+    if agent is not None and agent.status == "revoked":
+        raise HTTPException(403, "Agent with this name is revoked; delete it in the UI before re-enrolling")
     if agent is None:
         agent = Agent(site_id=site.id, name=body.name)
         db.add(agent)

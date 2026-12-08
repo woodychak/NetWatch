@@ -88,8 +88,54 @@ services:
     networks: [core, edge]
     logging: *logging
 
+  # ---------------- Site collectors (one per customer data centre) ----------------
+  collector-hk:
+    build: { context: ./collector }
+    hostname: collector-hk
+    environment: &collector-env
+      CENTRAL_URL: https://web:8443
+      AGENT_NAME: collector-hk-dc1
+      ENROLLMENT_TOKEN: dev-enroll-hk-dc1
+      CENTRAL_CA_CERT: /certs/ca.crt
+      SYSLOG_UDP_PORT: "5514"
+      SYSLOG_TCP_PORT: "5514"
+      SYSLOG_TLS_PORT: "6514"
+    ports:
+      # dev syslog ports, localhost only. Never 514.
+      - "127.0.0.1:${SYSLOG_PORT:-5514}:5514/udp"
+      - "127.0.0.1:${SYSLOG_PORT:-5514}:5514/tcp"
+      - "127.0.0.1:${SYSLOG_TLS_PORT:-6514}:6514/tcp"
+    volumes:
+      - certs:/certs:ro
+      - collector-hk-data:/data
+    depends_on:
+      certs-init: { condition: service_completed_successfully }
+    networks:
+      edge: {}
+      simnet: { ipv4_address: 10.89.0.2 }
+    logging: *logging
+
+  collector-sg:
+    build: { context: ./collector }
+    hostname: collector-sg
+    environment:
+      <<: *collector-env
+      AGENT_NAME: collector-sg-dc1
+      ENROLLMENT_TOKEN: dev-enroll-sg-dc1
+    volumes:
+      - certs:/certs:ro
+      - collector-sg-data:/data
+    depends_on:
+      certs-init: { condition: service_completed_successfully }
+    networks:
+      edge: {}
+      simnet: { ipv4_address: 10.89.0.3 }
+    logging: *logging
+
 volumes:
   certs:
+  collector-hk-data:
+  collector-sg-data:
   pgdata:
   chdata:
 

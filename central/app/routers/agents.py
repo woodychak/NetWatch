@@ -32,7 +32,6 @@ async def revoke_agent(agent_id: int, request: Request, user: User = Depends(req
     if not a:
         raise HTTPException(404, "Not found")
     a.status = "revoked"
-    a.cert_fingerprint = None
     site = await db.get(Site, a.site_id)
     await audit.record(db, "agent.revoke", user=user, target_type="agent", target_id=a.id,
                        detail={"name": a.name}, request=request)
