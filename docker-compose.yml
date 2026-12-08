@@ -57,6 +57,27 @@ services:
     networks: [core]
     logging: *logging
 
+  central-api:
+    build: { context: ./central }
+    environment:
+      NETWATCH_DATABASE_URL: postgresql+asyncpg://netwatch:${POSTGRES_PASSWORD:-netwatch-dev}@postgres:5432/netwatch
+      NETWATCH_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-netwatch-dev}
+      NETWATCH_SECRET: ${NETWATCH_SECRET:-dev-secret-change-me}
+      NETWATCH_SMTP_ALLOWED_HOSTS: mailpit
+      NETWATCH_DEV_ENROLL_TOKENS: HK-DC1=dev-enroll-hk-dc1,SG-DC1=dev-enroll-sg-dc1
+    volumes: [certs:/certs]
+    depends_on:
+      certs-init: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [core]
+    logging: *logging
+
 volumes:
   certs:
   pgdata:
