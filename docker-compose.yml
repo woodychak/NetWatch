@@ -132,6 +132,111 @@ services:
       simnet: { ipv4_address: 10.89.0.3 }
     logging: *logging
 
+  # ---------------- Simulated devices (docker-internal "simnet" only) ----------------
+  sim-cisco-sw:
+    build: { context: ./simulator }
+    image: netwatch-simulator
+    sysctls: &sim-sysctls
+      net.ipv4.ip_unprivileged_port_start: "0"
+    environment:
+      DEVICE_PROFILE: cisco_switch
+      DEVICE_NAME: hk-core-sw01
+      DEVICE_MODEL: Catalyst 9300-48P
+      COLLECTOR_HOST: collector-hk
+      SYSLOG_PROTO: udp
+      SYSLOG_PORT: "5514"
+      FAULT_EVERY_SECONDS: "420"
+    volumes: &sim-volumes [certs:/certs:ro]
+    depends_on: [collector-hk]
+    networks: { simnet: { ipv4_address: 10.89.0.11 } }
+    logging: *logging
+
+  sim-fortigate:
+    image: netwatch-simulator
+    sysctls: *sim-sysctls
+    environment:
+      DEVICE_PROFILE: fortigate
+      DEVICE_NAME: hk-fw01
+      DEVICE_MODEL: FortiGate-200F
+      COLLECTOR_HOST: collector-hk
+      SYSLOG_PROTO: tls          # syslog over TLS to 6514
+      SYSLOG_PORT: "6514"
+      LOG_EVERY_SECONDS: "2"
+      FAULT_EVERY_SECONDS: "900"
+      FIRST_FAULT_AFTER_SECONDS: "150"
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.12 } }
+    logging: *logging
+
+  sim-idrac:
+    image: netwatch-simulator
+    environment:
+      DEVICE_PROFILE: idrac
+      DEVICE_NAME: hk-esx01-idrac
+      DEVICE_MODEL: PowerEdge R750
+      COLLECTOR_HOST: collector-hk
+      SYSLOG_PROTO: udp
+      SYSLOG_PORT: "5514"
+      LOG_EVERY_SECONDS: "8"
+      FAULT_EVERY_SECONDS: "1200"
+      FIRST_FAULT_AFTER_SECONDS: "240"
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.13 } }
+    logging: *logging
+
+  sim-ilo:
+    image: netwatch-simulator
+    environment:
+      DEVICE_PROFILE: ilo
+      DEVICE_NAME: hk-esx02-ilo
+      DEVICE_MODEL: ProLiant DL380 Gen10
+      COLLECTOR_HOST: collector-hk
+      SYSLOG_PROTO: tcp
+      SYSLOG_PORT: "5514"
+      LOG_EVERY_SECONDS: "8"
+      FAULT_EVERY_SECONDS: "0"   # no automatic faults (use sim.ctl)
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.14 } }
+    logging: *logging
+
+  sim-cisco-rtr:
+    image: netwatch-simulator
+    sysctls: *sim-sysctls
+    environment:
+      DEVICE_PROFILE: cisco_router
+      DEVICE_NAME: sg-edge-rtr01
+      DEVICE_MODEL: ISR 4331
+      COLLECTOR_HOST: collector-sg
+      SYSLOG_PROTO: udp
+      SYSLOG_PORT: "5514"
+      FAULT_EVERY_SECONDS: "600"
+      OUTAGE_EVERY_SECONDS: "1500"     # goes completely offline every ~25 min ...
+      OUTAGE_DURATION_SECONDS: "150"   # ... for 2.5 min (device-offline alert demo)
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.21 } }
+    logging: *logging
+
+  sim-xcc:
+    image: netwatch-simulator
+    environment:
+      DEVICE_PROFILE: xcc
+      DEVICE_NAME: sg-db01-xcc
+      DEVICE_MODEL: ThinkSystem SR650
+      COLLECTOR_HOST: collector-sg
+      SYSLOG_PROTO: udp
+      SYSLOG_PORT: "5514"
+      LOG_EVERY_SECONDS: "10"
+      FAULT_EVERY_SECONDS: "1500"
+      FIRST_FAULT_AFTER_SECONDS: "400"
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.22 } }
+    logging: *logging
+
 volumes:
   certs:
   collector-hk-data:

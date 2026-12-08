@@ -3,11 +3,13 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .config import get_settings
 from .models import Device, Site, utcnow
 from .realtime import hub
 from .schemas import MetricIn
 
 log = logging.getLogger("netwatch.status")
+_failures: dict[int, int] = {}  # device_id -> consecutive failed polls
 
 
 def evaluate(m: MetricIn) -> tuple[str, str]:
@@ -57,6 +59,14 @@ async def process_metrics(db: AsyncSession, site: Site, metrics: list[MetricIn],
             continue  # device not in this agent's site: ignore
         status, reason = evaluate(m)
         dev.last_poll = utcnow()
+        if status == "down":
+            _failures[dev.id] = _failures.get(dev.id, 0) + 1
+            needed = get_settings().device_down_after_failures
+            if _failures[dev.id] < needed and dev.status != "down":
+                dev.status_reason = f"{reason} ({_failures[dev.id]}/{needed} failed polls)"[:300]
+                continue
+        else:
+            _failures.pop(dev.id, None)
         if m.reachable:
             dev.last_seen = dev.last_poll
             dev.metrics = {**(m.data or {}), "source": m.source, "ts": m.ts.isoformat()}

@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     dev_enroll_tokens: str = ""
 
     agent_offline_seconds: int = 60
+    # consecutive failed polls before a device is declared down (avoids alerting on one lost packet)
+    device_down_after_failures: int = 2
     device_stale_seconds: int = 120
     retention_interval_seconds: int = 3600
     global_max_retention_days: int = 400
