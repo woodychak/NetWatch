@@ -42,6 +42,9 @@ async def liveness_once() -> None:
             Device.status.in_(["up", "degraded"])))).all()
         for dev, site in rows:
             await set_status(db, site, dev, "unknown", "no recent poll results")
+        from .webmon import mark_stale
+
+        await mark_stale(db)
         await db.commit()
 
 

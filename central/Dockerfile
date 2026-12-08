@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt && \
     if [ "$DEV" = "1" ]; then pip install --no-cache-dir -r requirements-dev.txt; fi
 COPY app ./app
 COPY tests ./tests
+COPY pytest.ini ./
 RUN useradd -u 10001 -m app
 USER 10001
 EXPOSE 8000
