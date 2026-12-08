@@ -73,3 +73,21 @@
 - Git：每完成一個模組就 commit；**不設 remote，不 push**。
 - 開工前先提出架構、技術選擇及目錄結構，寫入 `ARCHITECTURE.md`，然後開始建置。
 - 完成後寫 `README.md`：如何在 Mac 本機運行、測試帳戶、如何查看模擬 logs。
+
+## 5. 網站可用性監測（Website / URL Monitoring）
+
+> Woody 新增的 MVP 需求。
+
+- **新增監測 URL**：管理員（admin）可在 UI 新增要監測的 URL，支援 HTTP 或 HTTPS。
+- **由 Site Collector 執行檢查**：檢查由客戶 site 的 collector 執行（而不是只由中央執行），因此客戶內部（internal）網站也可以監測。
+- **每個 URL 獨立設定**：
+  - 檢查間隔（check interval），例如 60 秒
+  - 逾時時間（timeout）
+  - 預期 HTTP status code
+  - 可選的 response 關鍵字（keyword），用來確認回傳內容正確
+- **Down 持續時間門檻（down-duration threshold）**：每個 URL 可獨立設定。網站必須連續 down 達到該時間（例如 5 分鐘）才發出告警，避免短暫中斷（brief blips）造成誤報。
+- **恢復通知（Recovered notice）**：網站恢復時發送 "recovered" 通知，內容包括 down 了多久（downtime duration）。
+- **通知方式**：沿用現有 email 通知功能；收件人由 system admin 設定，可按 tenant／site／rule 分開設定。
+- **Dashboard**：顯示每個網站的狀態（up/down）、response time 圖表，以及 uptime %。
+- **SSL 憑證到期追蹤**：記錄 HTTPS 網站的 SSL certificate 到期日，並在到期前發送提醒（reminder）。
+- **模擬環境（Simulated environment）**：需要幾個 mock websites，可切換 up／down；另外要有一個 SSL certificate 快將到期的 mock website。
