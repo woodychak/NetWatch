@@ -1,0 +1,70 @@
+name: netwatch
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  certs-init:
+    image: alpine:3.20
+    command: sh -c "apk add --no-cache openssl >/dev/null && /gen-certs.sh"
+    volumes:
+      - ./deploy/certs/gen-certs.sh:/gen-certs.sh:ro
+      - certs:/certs
+    logging: *logging
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: netwatch
+      POSTGRES_USER: netwatch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netwatch-dev}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netwatch -d netwatch"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [core]
+    logging: *logging
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_DB: netwatch
+      CLICKHOUSE_USER: netwatch
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-netwatch-dev}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    volumes: [chdata:/var/lib/clickhouse]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping | grep -q Ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [core]
+    logging: *logging
+
+  # Local fake SMTP server. It never relays mail to the internet.
+  mailpit:
+    image: axllent/mailpit:v1.21
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+    networks: [core]
+    logging: *logging
+
+volumes:
+  certs:
+  pgdata:
+  chdata:
+
+networks:
+  core:
+  simnet:
+    ipam:
+      config:
+        - subnet: 10.89.0.0/24
