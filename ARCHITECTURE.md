@@ -60,7 +60,7 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 
 ### 3.1 Agent 註冊（Enrolment）及 mTLS
 1. Admin 在 UI 為某 site 產生 enrolment token（預設單次使用、24 小時過期；開發 seed token 可重用）。
-2. Collector 首次啟動：生成 EC P-256 私鑰 + CSR → `POST https://web:8443/agent/v1/enroll`（只驗證 server cert，信任 CA 由 `ca.crt` 提供）。
+2. ✅ Collector 首次啟動：生成 EC P-256 私鑰 + CSR → `POST https://web:8443/agent/v1/enroll`（只驗證 server cert，信任 CA 由 `ca.crt` 提供）。
 3. 中央驗證 token → 用內部 CA 簽發 client cert（CN=`agent-<id>`），記錄 fingerprint → 回傳 cert + CA。
 4. 之後所有 `/agent/v1/*` 請求均用 mTLS；nginx 驗證 cert，後端再以 fingerprint 對應 agent 及其 site（防止冒充其他 site）。
 5. 憑證存於 collector volume，重啟不需重新註冊。Admin 可在 UI 撤銷 agent（fingerprint 失效）。
@@ -193,17 +193,17 @@ NetWatch/
 
 1. ✅ ARCHITECTURE.md
 2. ✅ Compose 骨架＋內部 PKI（certs-init、Postgres、ClickHouse、Mailpit）
-3. 中央後端核心：models、認證、RBAC、tenant/site/device CRUD、審計日誌、seed
-4. Agent 註冊＋mTLS ingest API＋nginx（ClickHouse 寫入、heartbeat、設定下發）
-5. Log 搜尋＋CSV 匯出、實時 WebSocket、設備狀態追蹤
-6. 告警引擎＋Email（SMTP 設定、測試電郵、tenant/site/rule 收件人、Mailpit 鎖定）
-7. **網站監測（中央）**：url_monitors CRUD、狀態機、recovered 通知、SSL 提醒、uptime / response time API
-8. Collector：enrol、syslog UDP/TCP/TLS、SQLite 緩衝、forwarder、heartbeat
-9. Collector：SNMP + Redfish poller、**URL checker**
-10. 模擬設備（SNMP / Redfish / syslog）
-11. **mock-web**（可切換 mock websites、SSL 快將到期網站）
-12. 前端 React（含 Websites 儀表板）
-13. 測試、smoke script、README
+3. ✅ 中央後端核心：models、認證、RBAC、tenant/site/device CRUD、審計日誌、seed
+4. ✅ Agent 註冊＋mTLS ingest API＋nginx（ClickHouse 寫入、heartbeat、設定下發）
+5. ✅ Log 搜尋＋CSV 匯出、實時 WebSocket、設備狀態追蹤
+6. ✅ 告警引擎＋Email（SMTP 設定、測試電郵、tenant/site/rule 收件人、Mailpit 鎖定）
+7. ✅ **網站監測（中央）**：url_monitors CRUD、狀態機、recovered 通知、SSL 提醒、uptime / response time API
+8. ✅ Collector：enrol、syslog UDP/TCP/TLS、SQLite 緩衝、forwarder、heartbeat
+9. ✅ Collector：SNMP + Redfish poller、**URL checker**
+10. ✅ 模擬設備（SNMP / Redfish / syslog）
+11. ✅ **mock-web**（可切換 mock websites、SSL 快將到期網站）
+12. ✅ 前端 React（含 Websites 儀表板）
+13. ✅ 測試、smoke script、README
 
 ## 8. MVP 刻意不做（日後階段）
 
