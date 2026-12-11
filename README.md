@@ -1,0 +1,179 @@
+# NetWatch (MVP)
+
+多客戶（multi-tenant）網絡設備監控及日誌平台 — 供 Zen IT（MSP）使用。
+本 repo 是可在 Mac 本機一鍵運行的 MVP：中央平台 + 兩部 site collector + 模擬設備 + mock websites，**全部在 Docker 內**，不連接任何真實設備，也不會發出真實電郵。
+
+- 規格：[`SPEC.md`](SPEC.md)
+- 架構、技術選擇、目錄結構及模組計劃：[`ARCHITECTURE.md`](ARCHITECTURE.md)
+
+---
+
+## 1. 在 Mac 本機運行
+
+### 需要
+- macOS（Apple Silicon 或 Intel）
+- **Docker Desktop**（已測試 27.x，Compose v2）；建議分配 ≥ 4 GB RAM
+- （可選）`python3`、`nc`：用來從 Mac 發測試 syslog 及跑 smoke test（macOS 已內建）
+- （可選）Node 20+：只在本機開發前端時需要
+
+### 啟動
+
+```bash
+cd NetWatch
+docker compose up -d --build      # 或：make up
+```
+
+第一次 build 約 2–4 分鐘。啟動後約 **1 分鐘** 內：collector 自動註冊（enrolment）、開始接收 syslog 及 polling。
+
+| 用途 | 網址 |
+|------|------|
+| **NetWatch UI** | http://127.0.0.1:8080 |
+| **Mailpit**（查看所有告警／測試電郵） | http://127.0.0.1:8025 |
+| **Mock websites 控制頁**（切換網站 up/down） | http://127.0.0.1:8090 |
+
+所有對外 port 只綁定 `127.0.0.1`。資料庫、collector 的 mTLS API (8443)、SNMP、Redfish 等只存在於 Docker 內部網絡。
+
+> 預設 port 衝突時，複製 `.env.example` 為 `.env` 再修改（例如 `NETWATCH_HTTP_PORT=8081`）。
+
+### 停止／重置
+
+```bash
+docker compose down        # 停止，保留資料           (make down)
+docker compose down -v     # 停止並刪除所有資料，下次啟動重新 seed (make reset)
+```
+
+### 驗證
+
+```bash
+./scripts/smoke.sh   # 29 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、Mailpit…）
+make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
+```
+
+---
+
+## 2. 測試帳戶
+
+| 角色 | Email | 密碼 | 可見範圍 |
+|------|-------|------|----------|
+| Zen IT 管理員 (admin) | `admin@netwatch.example.com` | `Admin123!` | 所有 tenant；可管理設備、URL、告警、SMTP、用戶、agent |
+| 客戶唯讀 (viewer) | `viewer@acme.example.com` | `Viewer123!` | 只限 **Acme Corp**（HK-DC1） |
+| 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1） |
+
+登入頁亦有一鍵登入按鈕。所有帳戶及告警收件人只用 `example.com` 保留網域。
+
+**開發用 enrolment token**（seed 建立，可重用）：`dev-enroll-hk-dc1`、`dev-enroll-sg-dc1`。UI 的 *Collectors → New enrolment token* 可產生正式的一次性 token。
+
+---
+
+## 3. 模擬環境一覽
+
+| Tenant / Site | 模擬設備 | IP（Docker 內） | 資料來源 |
+|---|---|---|---|
+| Acme Corp / HK-DC1（collector-hk） | `hk-core-sw01` Cisco Catalyst 9300 | 10.89.0.11 | SNMP v2c + syslog UDP |
+| | `hk-fw01` FortiGate 200F | 10.89.0.12 | SNMP v2c + syslog **TLS 6514** |
+| | `hk-esx01-idrac` Dell iDRAC9 | 10.89.0.13 | Redfish + syslog UDP (RFC 5424) |
+| | `hk-esx02-ilo` HPE iLO 5 | 10.89.0.14 | Redfish + syslog **TCP** |
+| Globex Ltd / SG-DC1（collector-sg） | `sg-edge-rtr01` Cisco ISR 4331 | 10.89.0.21 | SNMP v2c + syslog UDP |
+| | `sg-db01-xcc` Lenovo XCC | 10.89.0.22 | Redfish + syslog UDP |
+
+自動注入的事件（觸發告警並發電郵到 Mailpit）：
+- FortiGate 約每 15 分鐘 **"HA failover"**；iDRAC／XCC 定期 **"PSU failure"**（Redfish PSU 亦轉為 Critical → 設備 *degraded*）。
+- Cisco switch 介面 flap；Cisco router 每約 25 分鐘**完全離線 2.5 分鐘** → *Device DOWN* 及 *RECOVERED* 告警。
+
+Mock websites（URL 監測，由 collector 從 site 內部檢查）：
+
+| 網站 | URL（Docker 內） | 備註 |
+|---|---|---|
+| Acme Shop | `http://shop.acme.test:8081/` | 30 秒檢查；down 持續 2 分鐘才告警 |
+| Acme Orders API | `http://api.acme.test:8082/health` | 檢查關鍵字 `healthy` |
+| Acme Staff Portal | `https://portal.acme.test:8443/` | 憑證 1 年有效 |
+| Globex Intranet | `https://intranet.globex.test:8444/` | **憑證 7 日後到期** → SSL 到期提醒 |
+
+---
+
+## 4. 如何查看模擬 logs
+
+### 4.1 在 UI
+- **Dashboard**：設備實時狀態、網站狀態、最新告警、即時滾動的最新 logs（WebSocket 推送）。
+- **Logs**：按時間範圍（15m/1h/6h/24h/7d 或自訂）、關鍵字（多字 AND）、來源 IP（精確、`10.89.0.*` 前綴或 `10.89.0.0/24` CIDR）、site、設備、嚴重性篩選；**Export CSV** 匯出。
+  - 試試：關鍵字 `HA failover`、`PSU failure`、`LINK-3-UPDOWN`、`IPS`。
+- **Devices → 點選設備**：SNMP/Redfish 指標（CPU、溫度、介面、PSU、功耗）及該設備最近 logs。
+
+### 4.2 容器輸出（原始資料流）
+
+```bash
+docker compose logs -f sim-fortigate sim-cisco-sw      # 模擬設備發出甚麼
+docker compose logs -f collector-hk collector-sg        # collector：註冊、緩衝深度、設定下發
+docker compose logs -f central-api                      # 中央：告警、狀態變化
+make sim-logs                                           # 所有模擬設備 + mock-web
+```
+
+### 4.3 直接查 ClickHouse
+
+```bash
+docker compose exec clickhouse clickhouse-client -u netwatch --password netwatch-dev -d netwatch \
+  -q "SELECT ts, source_ip, app_name, message FROM logs ORDER BY ts DESC LIMIT 20"
+```
+
+### 4.4 從 Mac 自己發 syslog（只用 5514／6514，絕不用 514）
+
+```bash
+python3 scripts/send-syslog.py "PSU failure on test box"                 # UDP 5514
+python3 scripts/send-syslog.py --proto tcp "HA failover drill"            # TCP 5514
+python3 scripts/send-syslog.py --proto tls --severity 2 "hello over TLS"  # TLS 6514
+echo "<13>hello via netcat" | nc -u -w1 127.0.0.1 5514                     # 或用 nc（UDP）
+```
+
+（macOS 內建的 `logger` 只能寫本機日誌，不支援遠端 syslog，所以用上面的腳本或 `nc`。）
+
+訊息會進入 collector-hk（HK-DC1），含 "PSU failure"／"HA failover" 的會觸發告警電郵。
+
+---
+
+## 5. 示範腳本（Demo）
+
+**設備離線告警**
+```bash
+docker compose exec sim-ilo python -m sim.ctl offline   # 約 1 分鐘內：Device DOWN 電郵
+docker compose exec sim-ilo python -m sim.ctl online    # Device RECOVERED 電郵
+docker compose exec sim-fortigate python -m sim.ctl fault   # 立即注入 HA failover
+```
+（同一設備的告警有 5 分鐘 cooldown；設備需連續 2 次 poll 失敗才判定 down。）
+
+**網站 down 門檻及 recovered 通知**：打開 http://127.0.0.1:8090 ，把 *Acme Shop* 切到 `down` 或 `offline`：
+1. UI Websites 頁即時顯示 **down · alert pending**（未發電郵 — 短暫中斷不誤報）；
+2. 連續 down 滿 2 分鐘 → *Website DOWN* 電郵；
+3. 切回 `up` → *Website RECOVERED (down Xm Ys)* 電郵，含 downtime 時長。
+
+`bad_content`（HTTP 200 但內容不含關鍵字）及 `slow`（超過 timeout）亦會判為 down。
+
+**本地緩衝（斷線不丟 log）**
+```bash
+docker compose stop web          # 中央不可達；collector 日誌顯示 "buffering locally"
+sleep 60
+docker compose start web         # collector 補傳緩衝內容，Collectors 頁 buffer 歸零
+```
+
+**Agent 註冊／撤銷**：UI *Collectors* 可撤銷 collector（其 mTLS 憑證即時失效），亦可產生新的一次性 enrolment token。
+
+**Email**：*Settings → SMTP* 可修改 host/port/TLS/帳號，並按 **Send test email**。開發環境後端只允許 SMTP host `mailpit`（`NETWATCH_SMTP_ALLOWED_HOSTS`），輸入其他 host 會被拒絕；Mailpit 不會轉發任何郵件。收件人可於 *Alerts → Recipients* 按 tenant／site／告警規則分別設定。
+
+---
+
+## 6. 安全及開發規則（本 repo 已落實）
+
+- Syslog 只用 **5514 (UDP/TCP)** 及 **6514 (TLS)**；collector、模擬器及測試腳本都會拒絕 514。
+- 所有 host port 只綁 `127.0.0.1`；模擬設備只在 Docker `simnet` 網絡內。
+- 不連接真實設備；電郵只到本地 Mailpit；seed 只用 `example.com` 及 `.test` 保留網域。
+- Collector → 中央為**出站 mTLS**（內部 CA 簽發 client cert，私鑰不離開 collector）；collector 無法直接接觸中央 API／資料庫。
+- `.env.example` 內的密碼及 `NETWATCH_SECRET` 只供本機開發。
+
+## 7. 前端本機開發（可選）
+
+```bash
+cd web && npm install && npm run dev    # http://127.0.0.1:5173 ，API 代理到 127.0.0.1:8080
+```
+
+## 8. 已知限制（MVP）
+
+見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、collector 本地搜尋模式、HA、DB migration。ClickHouse 預設會使用約 1–2 GB RAM 作快取。

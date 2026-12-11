@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# End-to-end smoke test against the running local stack (docker compose up).
+# Usage: ./scripts/smoke.sh   (needs curl + python3; everything stays on 127.0.0.1)
+set -uo pipefail
+BASE=${BASE:-http://127.0.0.1:8080}
+MAILPIT=${MAILPIT:-http://127.0.0.1:8025}
+PASS=0; FAIL=0
+ok()   { echo "  ✔ $*"; PASS=$((PASS+1)); }
+bad()  { echo "  ✘ $*"; FAIL=$((FAIL+1)); }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+json() { python3 -c "import sys,json; d=json.load(sys.stdin); print($1)"; }
+
+login() { curl -s "$BASE/api/auth/login" -H 'content-type: application/json' \
+  -d "{\"email\":\"$1\",\"password\":\"$2\"}" | json 'd.get("access_token","")'; }
+
+echo "NetWatch smoke test → $BASE"
+check "API health" '[ "$(curl -s $BASE/api/health | json "d[\"status\"]")" = ok ]'
+ADMIN=$(login admin@netwatch.example.com 'Admin123!')
+VIEWER=$(login viewer@acme.example.com 'Viewer123!')
+check "admin login" '[ -n "$ADMIN" ]'
+check "viewer login" '[ -n "$VIEWER" ]'
+bad_login_code() { curl -s -o /dev/null -w '%{http_code}' "$BASE/api/auth/login" -H 'content-type: application/json' \
+  -d '{"email":"admin@netwatch.example.com","password":"wrong"}'; }
+check "wrong password rejected" '[ "$(bad_login_code)" = 401 ]'
+A="Authorization: Bearer $ADMIN"; V="Authorization: Bearer $VIEWER"
+
+DEV=$(curl -s "$BASE/api/devices" -H "$A")
+check "6 devices in inventory" '[ "$(echo "$DEV" | json "len(d)")" = 6 ]'
+UP=$(echo "$DEV" | json 'sum(1 for x in d if x["status"] in ("up","degraded"))')
+check "devices polled and up/degraded ($UP/6)" '[ "$UP" -ge 5 ]'
+check "viewer sees only own tenant (4 devices)" '[ "$(curl -s $BASE/api/devices -H "$V" | json "len(d)")" = 4 ]'
+check "viewer cannot open other tenant device" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/devices/5 -H "$V")" = 404 ]'
+check "viewer cannot change settings" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/settings/smtp -H "$V")" = 403 ]'
+
+AG=$(curl -s "$BASE/api/agents" -H "$A")
+check "2 collectors online (mTLS heartbeat)" '[ "$(echo "$AG" | json "sum(1 for x in d if x[\"status\"]==\"online\")")" = 2 ]'
+
+LOGS=$(curl -s "$BASE/api/logs?limit=1" -H "$A" | json 'd["total"]')
+check "syslog arriving in ClickHouse ($LOGS rows)" '[ "${LOGS:-0}" -gt 0 ]'
+for ip in 10.89.0.11 10.89.0.12 10.89.0.13 10.89.0.14 10.89.0.21 10.89.0.22; do
+  n=$(curl -s "$BASE/api/logs?limit=1&ip=$ip" -H "$A" | json 'd["total"]')
+  check "logs from simulated device $ip ($n)" '[ "${n:-0}" -gt 0 ]'
+done
+check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
+check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'
+MARK="smoke-$RANDOM-$RANDOM"
+python3 "$(dirname "$0")/send-syslog.py" --proto udp "$MARK udp" >/dev/null
+python3 "$(dirname "$0")/send-syslog.py" --proto tcp "$MARK tcp" >/dev/null
+python3 "$(dirname "$0")/send-syslog.py" --proto tls "$MARK tls" >/dev/null
+sleep 6
+check "Mac → 5514/udp, 5514/tcp, 6514/tls → keyword search" '[ "$(curl -s "$BASE/api/logs?limit=5&q=$MARK" -H "$A" | json "d[\"total\"]")" = 3 ]'
+check "CSV export" 'curl -s "$BASE/api/logs/export.csv?q=$MARK" -H "$A" | head -1 | grep -q timestamp_utc'
+
+MON=$(curl -s "$BASE/api/monitors" -H "$A")
+check "4 URL monitors" '[ "$(echo "$MON" | json "len(d)")" = 4 ]'
+check "URL checks running (status known)" '[ "$(echo "$MON" | json "sum(1 for x in d if x[\"status\"]!=\"unknown\")")" = 4 ]'
+check "SSL expiry recorded for HTTPS monitors" '[ "$(echo "$MON" | json "sum(1 for x in d if x[\"ssl_expires_at\"])")" = 2 ]'
+
+smtp_real_host_code() { curl -s -o /dev/null -w '%{http_code}' -X PUT "$BASE/api/settings/smtp" -H "$A" \
+  -H 'content-type: application/json' -d '{"host":"smtp.example.com","port":25,"from_addr":"a@example.com"}'; }
+check "SMTP locked to Mailpit (real host refused)" '[ "$(smtp_real_host_code)" = 400 ]'
+SUBJ_BEFORE=$(curl -s "$MAILPIT/api/v1/messages" | json 'd["total"]')
+check "send test email" '[ "$(curl -s -X POST $BASE/api/settings/smtp/test -H "$A" -H content-type:application/json -d "{\"to\":\"smoke@example.com\"}" | json "d.get(\"ok\")")" = True ]'
+sleep 1
+check "test email captured by Mailpit" '[ "$(curl -s "$MAILPIT/api/v1/messages" | json "d[\"total\"]")" -gt "${SUBJ_BEFORE:-0}" ]'
+
+check "nothing listens on host port 514" '! (nc -z -w1 127.0.0.1 514 2>/dev/null)'
+check "agent API not exposed on UI port" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/agent/v1/config)" = 404 ]'
+
+echo; echo "passed: $PASS  failed: $FAIL"
+[ "$FAIL" -eq 0 ]
