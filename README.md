@@ -42,10 +42,18 @@ docker compose down        # 停止，保留資料           (make down)
 docker compose down -v     # 停止並刪除所有資料，下次啟動重新 seed (make reset)
 ```
 
+### 升級既有部署（例如 OCI VM，保留資料）
+
+```bash
+git pull && docker compose up -d --build     # 不要加 -v，pgdata／chdata 會保留
+```
+
+中央啟動時自動執行 idempotent schema migration（`central/app/migrate.py`，只加欄位、可重覆執行），log 會顯示 `schema migration: added column ...`（只在第一次）。**既有 Tenant 升級後 `upload_logs = true`**（與升級前行為相同，log 繼續上傳）；Site 為「繼承 tenant」。之後新增的 Tenant 預設 **Local-only**。要把某客戶改為 log 只留本地，到 *Settings → Tenants & sites* 切換（見 §5「Log 模式」）。
+
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 29 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、Mailpit…）
+./scripts/smoke.sh   # 34 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -57,7 +65,7 @@ make test            # 單元測試（central、collector 在容器內跑 pytest
 |------|-------|------|----------|
 | Zen IT 管理員 (admin) | `admin@netwatch.example.com` | `Admin123!` | 所有 tenant；可管理設備、URL、告警、SMTP、用戶、agent |
 | 客戶唯讀 (viewer) | `viewer@acme.example.com` | `Viewer123!` | 只限 **Acme Corp**（HK-DC1） |
-| 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1） |
+| 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1；Local-only，所以 *Logs* 頁沒有 log，只有狀態及告警） |
 
 登入頁亦有一鍵登入按鈕。所有帳戶及告警收件人只用 `example.com` 保留網域。
 
@@ -66,6 +74,8 @@ make test            # 單元測試（central、collector 在容器內跑 pytest
 ---
 
 ## 3. 模擬環境一覽
+
+**Log 模式（seed 預設）**：Acme Corp = **Upload logs**（log 上傳中央，可在 UI 搜尋）；Globex Ltd = **Local-only**（log 留在 collector-sg，中央只有設備／網站狀態及告警）。
 
 | Tenant / Site | 模擬設備 | IP（Docker 內） | 資料來源 |
 |---|---|---|---|
@@ -94,6 +104,7 @@ Mock websites（URL 監測，由 collector 從 site 內部檢查）：
 ## 4. 如何查看模擬 logs
 
 ### 4.1 在 UI
+（只限 **Upload logs** 的 site，即 seed 的 HK-DC1；Local-only site 的 log 見 §4.5。）
 - **Dashboard**：設備實時狀態、網站狀態、最新告警、即時滾動的最新 logs（WebSocket 推送）。
 - **Logs**：按時間範圍（15m/1h/6h/24h/7d 或自訂）、關鍵字（多字 AND）、來源 IP（精確、`10.89.0.*` 前綴或 `10.89.0.0/24` CIDR）、site、設備、嚴重性篩選；**Export CSV** 匯出。
   - 試試：關鍵字 `HA failover`、`PSU failure`、`LINK-3-UPDOWN`、`IPS`。
@@ -128,6 +139,21 @@ echo "<13>hello via netcat" | nc -u -w1 127.0.0.1 5514                     # 或
 
 訊息會進入 collector-hk（HK-DC1），含 "PSU failure"／"HA failover" 的會觸發告警電郵。
 
+### 4.5 Local-only site 的 log（只在 collector 上）
+
+```bash
+docker compose exec collector-sg python -m collector.locallogs stats                  # 行數、最舊一筆、保留設定
+docker compose exec collector-sg python -m collector.locallogs search "PSU failure"   # 關鍵字（多字 AND）
+docker compose exec collector-sg python -m collector.locallogs search --ip 10.89.0.21 --since 1h --limit 20
+```
+
+本地 log 存於 collector volume 的 `/data/local_logs.db`；保留期 `LOCAL_LOG_RETENTION_DAYS`（預設 30 日）及上限 `LOCAL_LOG_MAX_ROWS`（預設 200 萬行），可在 `docker-compose.yml` 調整。確認中央沒有收到：
+
+```bash
+docker compose exec clickhouse clickhouse-client -u netwatch --password netwatch-dev -d netwatch \
+  -q "SELECT site_id, count() FROM logs GROUP BY site_id"     # SG-DC1 (site_id 2) 不會出現
+```
+
 ---
 
 ## 5. 示範腳本（Demo）
@@ -154,6 +180,14 @@ sleep 60
 docker compose start web         # collector 補傳緩衝內容，Collectors 頁 buffer 歸零
 ```
 
+**Log 模式（upload_logs）**：*Settings → Tenants & sites*
+- Tenant：**Local-only**（預設）／**Upload logs**；Site：**Inherit tenant**／**Upload logs**／**Local-only**（Site 設定優先）。Sites 表及 *Collectors* 頁顯示實際生效模式（inherited／override），collector 約 15 秒內套用（`docker compose logs collector-sg | grep "log mode"`）。
+- Local-only 時：設備健康、網站檢查、heartbeat 照常；關鍵字規則在 collector 本地比對，中央只收到「哪條規則、哪部設備、何時、幾次」，照常發電郵（*Alerts* 頁標示 **matched on collector**），電郵不含 log 原文。
+- 試試：`docker compose exec sim-xcc python -m sim.ctl fault` → Mailpit 收到 *PSU failure on sg-db01-xcc*（同一規則＋設備 5 分鐘 cooldown）。
+- 縱深防禦：即使舊版／設定過時的 collector 仍送 log，中央對 local-only site 一律丟棄（不寫 ClickHouse），collector 會把該批 log 存回本地並重新拉取設定。
+- 切到 Upload 後只上傳之後收到的 log；之前留在本地的 log 不會補傳。
+- Collector 第一次啟動、尚未取得中央設定前（通常數秒），收到的 log 一律先存本地（privacy-first）；設定會快取，之後重啟即時知道模式。
+
 **Agent 註冊／撤銷**：UI *Collectors* 可撤銷 collector（其 mTLS 憑證即時失效），亦可產生新的一次性 enrolment token。
 
 **Email**：*Settings → SMTP* 可修改 host/port/TLS/帳號，並按 **Send test email**。開發環境後端只允許 SMTP host `mailpit`（`NETWATCH_SMTP_ALLOWED_HOSTS`），輸入其他 host 會被拒絕；Mailpit 不會轉發任何郵件。收件人可於 *Alerts → Recipients* 按 tenant／site／告警規則分別設定。
@@ -176,4 +210,4 @@ cd web && npm install && npm run dev    # http://127.0.0.1:5173 ，API 代理到
 
 ## 8. 已知限制（MVP）
 
-見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、collector 本地搜尋模式、HA、DB migration。ClickHouse 預設會使用約 1–2 GB RAM 作快取。
+見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 目前只可在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。

@@ -91,3 +91,21 @@
 - **Dashboard**：顯示每個網站的狀態（up/down）、response time 圖表，以及 uptime %。
 - **SSL 憑證到期追蹤**：記錄 HTTPS 網站的 SSL certificate 到期日，並在到期前發送提醒（reminder）。
 - **模擬環境（Simulated environment）**：需要幾個 mock websites，可切換 up／down；另外要有一個 SSL certificate 快將到期的 mock website。
+
+## 6. Log 上傳選項（upload_logs／Local-only 模式）
+
+> Woody 新增需求（2026-12）：NetWatch 已部署於 OCI VM，有客戶要求 log 只留在客戶端本地，中央只看設備狀態、網站狀態及告警。
+
+- **設定層級**：
+  - **Tenant**：`upload_logs`（boolean）。**新 Tenant 預設 `false`**（privacy-first：未開啟則 log 留在客戶端）。
+  - **Site**：`upload_logs` 可為 null —— `null` = 繼承 Tenant；`true` = 強制上傳中央；`false` = 強制只留本地。
+  - 實際生效值 `effective_upload_logs` = Site 值（如非 null），否則 Tenant 值。
+- **`effective_upload_logs = false`（Local-only）**：
+  - Collector 把收到的 syslog 存於本地 SQLite，設本地保留期／行數上限並自動清理，避免磁碟爆滿；**不轉發原始 log 到中央**。
+  - 設備健康（SNMP／Redfish）、網站可用性／response time／SSL 檢查、heartbeat 照常上傳中央。
+  - Collector 在本地比對該 Site 啟用中的關鍵字告警規則，只把**觸發的告警事件**（規則、設備 IP、時間、嚴重性、次數；不含 log 內容）以 mTLS 傳到中央；中央照常發 email，但永遠收不到原始 log。
+- **`effective_upload_logs = true`**：維持原本行為（本地緩衝＋轉發到中央 ClickHouse；中央比對關鍵字）。
+- **縱深防禦**：中央 log ingest endpoint 亦檢查 Site 的生效值；若為 false，丟棄原始 log、不寫入 ClickHouse，並回傳清楚說明。
+- **Remote config**：下發給 collector 的設定包含生效後的 `upload_logs` 及該 Site 啟用中的關鍵字告警規則；變更 Tenant／Site 模式或關鍵字規則會即時推送（下一次 heartbeat）。
+- **UI**：Tenant 表單設開關（Local-only／Upload logs）；Site 表單設選擇（Inherit tenant／Upload logs／Local-only）；Sites 及 Collectors 畫面清楚顯示實際生效模式。
+- **升級**：既有部署（OCI 上的 Postgres 已有資料）必須可用 `git pull && docker compose up -d --build` 無縫升級，不可刪 pgdata；啟動時執行 idempotent schema migration。升級時**既有 Tenant 回填 `upload_logs = true`**，保持原有行為；之後新增的 Tenant 預設 `false`。

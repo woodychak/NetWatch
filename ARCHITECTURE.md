@@ -68,6 +68,8 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 ### 3.2 Log
 `設備 → syslog → collector 解析 (PRI/facility/severity/host/app/msg) → SQLite 緩衝 → 批次 POST /agent/v1/ingest (mTLS) → 中央以 (site, source_ip) 對應 device → ClickHouse → 告警引擎 → WebSocket 推送`
 
+（以上為 `upload_logs = true` 的 site；local-only site 見 §3.7。）
+
 - 中央離線時，collector 持續寫入 SQLite（上限可設），恢復後按順序補傳；成功 ACK 後才刪除。
 - ClickHouse 表 `logs` 以 `(tenant_id, site_id, ts)` 排序，`toYYYYMMDD(ts)` partition，`lower(message)` 加 ngram bloom filter 索引。
 - **保留期**：每個 tenant 設定 `retention_days`；背景工作每小時對過期資料執行 `ALTER TABLE ... DELETE`，另設全域 TTL 上限。
@@ -103,7 +105,38 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
   - 控制頁面 / API 綁定 `127.0.0.1:8090`（例如 `curl -X POST localhost:8090/api/sites/shop/down`）。
 
 ### 3.6 審計日誌
-登入（成功/失敗）、所有新增/修改/刪除、SMTP 設定變更、測試電郵、token 產生、agent 撤銷等，寫入 PostgreSQL `audit_logs`，admin 可在 UI 查看。
+登入（成功/失敗）、所有新增/修改/刪除、SMTP 設定變更、測試電郵、token 產生、agent 撤銷等，寫入 PostgreSQL `audit_logs`，admin 可在 UI 查看。Log 模式變更另記錄原值（`upload_logs_from`）。
+
+### 3.7 Log 上傳選項：upload_logs / Local-only（SPEC 第 6 節）
+
+```
+                         effective_upload_logs = true（Upload）           effective_upload_logs = false（Local-only）
+syslog → collector ──►  SQLite 上傳緩衝 → /agent/v1/ingest → ClickHouse    local_logs.db（本地保留期＋行數上限）
+                         中央比對關鍵字 → email                              collector 本地比對關鍵字 → 告警事件（無 log 內容）
+                                                                              → 上傳緩衝 → /agent/v1/alerts → email
+SNMP / Redfish / URL 檢查 / heartbeat ──► 兩種模式都照常上傳中央
+```
+
+- **資料模型**：`tenants.upload_logs BOOLEAN NOT NULL`（新 tenant 預設 false）；`sites.upload_logs BOOLEAN NULL`（null = 繼承）；`alert_events.origin`（`central` / `collector`）。生效值 `Site.effective_upload_logs(tenant)`；`/api/sites` 及 `/api/agents` 回傳 `effective_upload_logs`。
+- **Remote config**：`GET /agent/v1/config` 加入 `upload_logs`（生效值）及 `keyword_rules`（該 site 啟用中的全域＋tenant 關鍵字規則：id、keyword、max_severity、cooldown）。改 tenant／site 模式或新增／修改／刪除關鍵字規則都會 bump 受影響 site 的 `config_version`，collector 於下一次 heartbeat（≈15 秒）套用。
+- **Collector**（`logmode.LogRouter`）：
+  - 依設定把每批 syslog 送往上傳緩衝或 `LocalLogStore`（`/data/local_logs.db`，WAL）。保留期 `LOCAL_LOG_RETENTION_DAYS`（預設 30 日）、上限 `LOCAL_LOG_MAX_ROWS`（預設 200 萬行）；每 5 分鐘清理一次，寫入時亦保證不超出上限 5%。
+  - **未知模式**（首次啟動、尚未取得設定，或中央版本較舊、設定中沒有該欄位）一律當作 local-only —— 寧可暫存本地也不外洩。設定會快取到 `/data/config.json`，重啟後立即知道模式。
+  - 由 upload 切換到 local-only 時，上傳緩衝內尚未送出的原始 log 會移到本地 store（並作本地關鍵字比對）。
+  - `LocalAlerter`：與中央相同語意（不分大小寫子字串、可設最高嚴重性、每條規則＋來源 IP 的 cooldown；同一批多次命中合併為一個事件並記 `match_count`）。事件只含 `event_id`、`rule_id`、`ts`、`source_ip`、`hostname`、`app_name`、`severity`、`match_count`。
+  - 告警事件經同一個持久緩衝送 `POST /agent/v1/alerts`（mTLS），中央離線時不會遺失。
+  - `python -m collector.locallogs search|stats`：在 collector 上搜尋本地 log。
+- **中央**：
+  - `/agent/v1/alerts`：只接受上述欄位（schema 無 message 欄位）；檢查規則屬於該 site 的 tenant 且啟用；以 `agent_id:event_id` 去重（at-least-once 重傳）；建立 `origin=collector` 告警並沿用 tenant／site／rule 收件人發 email。Email 註明 log 原文留在客戶端。
+  - **縱深防禦**：`/agent/v1/ingest` 對 local-only site 丟棄 `logs`（不寫 ClickHouse、不推送 WebSocket、不作中央關鍵字比對），metrics／URL 檢查照常處理，回傳 `logs_dropped` 及說明；collector 收到後把該批 log 存回本地並重新拉取設定。
+- **Schema migration**（`central/app/migrate.py`，每次啟動於 `create_all` 之後執行）：只做加欄位，全部 idempotent：
+  ```sql
+  ALTER TABLE tenants ADD COLUMN IF NOT EXISTS upload_logs BOOLEAN NOT NULL DEFAULT TRUE;  -- 既有 tenant 回填 true
+  ALTER TABLE tenants ALTER COLUMN upload_logs SET DEFAULT FALSE;                          -- 之後新增的預設 false
+  ALTER TABLE sites ADD COLUMN IF NOT EXISTS upload_logs BOOLEAN;                          -- null = 繼承
+  ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT 'central';
+  ```
+  既有 tenant 回填 **true**：升級後行為與升級前完全相同（log 繼續上傳），不會無聲地停止客戶的 log 收集；要轉為 local-only 需由 admin 明確切換（有審計記錄）。全新安裝時 `create_all` 已建立欄位（預設 false），`ADD COLUMN IF NOT EXISTS` 不會再回填。
 
 ## 4. RBAC
 
@@ -142,7 +175,8 @@ NetWatch/
 ├── central/                    # 中央平台後端 (FastAPI)
 │   ├── Dockerfile, requirements.txt
 │   ├── app/
-│   │   ├── main.py             # app factory、startup（建表、seed、背景工作）
+│   │   ├── main.py             # app factory、startup（建表、migration、seed、背景工作）
+│   │   ├── migrate.py          # idempotent 加欄位 migration（upload_logs、origin）
 │   │   ├── config.py           # 環境變數設定
 │   │   ├── db.py / models.py   # SQLAlchemy models
 │   │   ├── schemas.py          # Pydantic schemas
@@ -164,7 +198,11 @@ NetWatch/
 │   ├── collector/
 │   │   ├── main.py             # 啟動各 task
 │   │   ├── config.py, enroll.py, central_client.py
-│   │   ├── buffer.py           # SQLite 持久緩衝
+│   │   ├── buffer.py           # SQLite 持久緩衝（上傳佇列）
+│   │   ├── logmode.py          # 按 upload_logs 分流：上傳 or 本地
+│   │   ├── local_store.py      # local-only 模式的本地 log 庫（保留期／上限）
+│   │   ├── local_alerts.py     # collector 端關鍵字比對 → 告警事件
+│   │   ├── locallogs.py        # CLI：python -m collector.locallogs search|stats
 │   │   ├── syslog_parse.py     # RFC3164 / RFC5424 / octet-counting
 │   │   ├── syslog_server.py    # UDP/TCP/TLS listeners
 │   │   ├── snmp_poller.py, redfish_poller.py
@@ -204,10 +242,14 @@ NetWatch/
 11. ✅ **mock-web**（可切換 mock websites、SSL 快將到期網站）
 12. ✅ 前端 React（含 Websites 儀表板）
 13. ✅ 測試、smoke script、README
+14. ✅ **upload_logs（中央）**：資料模型＋idempotent migration、tenant/site API、config 下發模式及關鍵字規則、ingest 縱深防禦、`/agent/v1/alerts`
+15. ✅ **upload_logs（collector）**：LogRouter、本地 log 庫＋保留期、本地關鍵字告警、`locallogs` CLI
+16. ✅ **upload_logs（前端）**：Tenant 開關、Site 三選一、Sites／Collectors 顯示生效模式；smoke 檢查兩種模式
+17. ✅ 文件：SPEC §6、本文件 §3.7、README
 
 ## 8. MVP 刻意不做（日後階段）
 
 - SNMP traps、IPMI 後備、FortiGate REST API、Teams webhook（資料模型已預留 channel 欄位）。
-- Collector 本地保存及搜尋模式（log 不出 DC）。
-- 高可用、多後端實例（WebSocket 需改 Redis pub/sub）、Alembic migration（MVP 用 `create_all`）。
+- Local-only site 的 log 只可在 collector 上用 CLI 搜尋；未做 collector 本地 web UI／由中央代理查詢。
+- 高可用、多後端實例（WebSocket 需改 Redis pub/sub；`/agent/v1/alerts` 去重目前在記憶體）、Alembic migration（MVP 用 `create_all` ＋ `migrate.py` 的加欄位 migration）。
 - 生產環境 secrets 管理（MVP 用 `.env` 開發預設值）、SSO。
