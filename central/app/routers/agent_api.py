@@ -14,9 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import audit, ingest, pki
 from ..crypto import decrypt
 from ..db import get_db
-from ..models import Agent, Device, EnrollmentToken, Site, UrlMonitor, utcnow
+from ..models import Agent, AlertRule, Device, EnrollmentToken, Site, Tenant, UrlMonitor, utcnow
 from ..realtime import hub
-from ..schemas import EnrollIn, HeartbeatIn, IngestIn
+from ..schemas import CollectorAlertsIn, EnrollIn, HeartbeatIn, IngestIn
 
 log = logging.getLogger("netwatch.agent_api")
 router = APIRouter(prefix="/agent/v1", tags=["agent"])
@@ -91,7 +91,11 @@ async def heartbeat(body: HeartbeatIn, agent: Agent = Depends(current_agent), db
 async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depends(get_db)):
     """Remote configuration for the collector: what to poll / check."""
     site = await db.get(Site, agent.site_id)
+    tenant = await db.get(Tenant, site.tenant_id)
     devices = (await db.execute(select(Device).where(Device.site_id == site.id))).scalars().all()
+    from ..alerting import engine
+
+    keyword_rules = await engine.rules(db, "keyword", site.tenant_id, cached=False)
     monitors = (await db.execute(select(UrlMonitor).where(UrlMonitor.site_id == site.id,
                                                           UrlMonitor.enabled.is_(True)))).scalars().all()
     out_devices = []
@@ -114,6 +118,14 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
         "config_version": site.config_version,
         "agent_id": agent.id,
         "site": {"id": site.id, "name": site.name},
+        # effective log mode: False = keep raw logs on the collector, only status + alerts go to central
+        "upload_logs": site.effective_upload_logs(tenant),
+        # enabled keyword rules for this site (global + tenant); matched locally when upload_logs is False
+        "keyword_rules": [
+            {"id": r.id, "name": r.name, "keyword": r.keyword, "max_severity": r.max_severity,
+             "cooldown_seconds": r.cooldown_seconds}
+            for r in keyword_rules if r.keyword
+        ],
         "poll_interval_seconds": 30,
         "devices": out_devices,
         "url_monitors": [
@@ -128,4 +140,26 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
 @router.post("/ingest")
 async def ingest_batch(body: IngestIn, agent: Agent = Depends(current_agent), db: AsyncSession = Depends(get_db)):
     site = await db.get(Site, agent.site_id)
-    return {"accepted": await ingest.process(db, agent, site, body)}
+    tenant = await db.get(Tenant, site.tenant_id)
+    upload_logs = site.effective_upload_logs(tenant)
+    out = {"accepted": await ingest.process(db, agent, site, body, upload_logs=upload_logs),
+           "upload_logs": upload_logs, "config_version": site.config_version}
+    if body.logs and not upload_logs:
+        # Defence in depth: the collector should never send logs for a local-only site. If it does
+        # (old collector, stale config, mode just changed) the raw logs are discarded, never stored.
+        out["logs_dropped"] = len(body.logs)
+        out["detail"] = (f"Site {site.name} is local-only (upload_logs=false): {len(body.logs)} raw log(s) "
+                         "were discarded and not stored. Keep logs on the collector.")
+    return out
+
+
+@router.post("/alerts")
+async def collector_alerts(body: CollectorAlertsIn, agent: Agent = Depends(current_agent),
+                           db: AsyncSession = Depends(get_db)):
+    """Keyword-rule matches evaluated on the collector (local-only sites). No raw log text is accepted."""
+    from ..alerting import engine
+
+    site = await db.get(Site, agent.site_id)
+    result = await engine.on_collector_alerts(db, site, agent, body.alerts)
+    await db.commit()
+    return result

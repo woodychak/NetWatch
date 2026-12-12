@@ -18,6 +18,19 @@ async def list_rules(_: User = Depends(require_admin), db: AsyncSession = Depend
     return [serialize.rule(r) for r in (await db.execute(select(AlertRule).order_by(AlertRule.id))).scalars()]
 
 
+async def _push_keyword_rules(db: AsyncSession, *rules: tuple[str, int | None]) -> None:
+    """Keyword rules are part of the collector config (local matching for local-only sites):
+    bump config_version of every affected site. rules = (rule_type, tenant_id) before/after."""
+    tenant_ids = {tid for rtype, tid in rules if rtype == "keyword"}
+    if not any(rtype == "keyword" for rtype, _ in rules):
+        return
+    q = select(Site)
+    if None not in tenant_ids:  # a global rule affects every site
+        q = q.where(Site.tenant_id.in_(tenant_ids))
+    for site in (await db.execute(q)).scalars():
+        site.config_version += 1
+
+
 def _check_rule(body: AlertRuleIn) -> None:
     if body.rule_type == "keyword" and not (body.keyword or "").strip():
         raise HTTPException(400, "Keyword rules need a keyword")
@@ -30,6 +43,7 @@ async def create_rule(body: AlertRuleIn, request: Request, user: User = Depends(
     r = AlertRule(**body.model_dump())
     db.add(r)
     await db.flush()
+    await _push_keyword_rules(db, (r.rule_type, r.tenant_id))
     await audit.record(db, "alert_rule.create", user=user, target_type="alert_rule", target_id=r.id,
                        detail=body.model_dump(), request=request)
     engine.invalidate()
@@ -43,8 +57,10 @@ async def update_rule(rule_id: int, body: AlertRuleIn, request: Request, user: U
     r = await db.get(AlertRule, rule_id)
     if not r:
         raise HTTPException(404, "Not found")
+    before = (r.rule_type, r.tenant_id)
     for k, v in body.model_dump().items():
         setattr(r, k, v)
+    await _push_keyword_rules(db, before, (r.rule_type, r.tenant_id))
     await audit.record(db, "alert_rule.update", user=user, target_type="alert_rule", target_id=r.id,
                        detail=body.model_dump(), request=request)
     engine.invalidate()
@@ -61,6 +77,7 @@ async def delete_rule(rule_id: int, request: Request, user: User = Depends(requi
     for rec in (await db.execute(select(AlertRecipient).where(AlertRecipient.scope == "rule",
                                                              AlertRecipient.scope_id == rule_id))).scalars():
         await db.delete(rec)
+    await _push_keyword_rules(db, (r.rule_type, r.tenant_id))
     await audit.record(db, "alert_rule.delete", user=user, target_type="alert_rule", target_id=rule_id,
                        detail={"name": r.name}, request=request)
     engine.invalidate()

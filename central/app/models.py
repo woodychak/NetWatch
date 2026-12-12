@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -18,8 +18,15 @@ class Tenant(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120), unique=True)
     retention_days: Mapped[int] = mapped_column(Integer, default=30)
+    # Privacy-first: raw logs stay on the site collector unless explicitly enabled (SPEC §6).
+    upload_logs: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     sites: Mapped[list["Site"]] = relationship(back_populates="tenant", cascade="all, delete-orphan")
+
+
+def resolve_upload_logs(site_value: bool | None, tenant_value: bool) -> bool:
+    """Site override wins; None inherits the tenant setting."""
+    return bool(tenant_value) if site_value is None else bool(site_value)
 
 
 class Site(Base):
@@ -30,8 +37,13 @@ class Site(Base):
     name: Mapped[str] = mapped_column(String(120))
     location: Mapped[str] = mapped_column(String(200), default="")
     config_version: Mapped[int] = mapped_column(Integer, default=1)
+    # None = inherit tenant.upload_logs, True = force upload, False = force local-only
+    upload_logs: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     tenant: Mapped[Tenant] = relationship(back_populates="sites")
+
+    def effective_upload_logs(self, tenant: "Tenant") -> bool:
+        return resolve_upload_logs(self.upload_logs, tenant.upload_logs)
     devices: Mapped[list["Device"]] = relationship(back_populates="site", cascade="all, delete-orphan")
     agents: Mapped[list["Agent"]] = relationship(back_populates="site", cascade="all, delete-orphan")
 
@@ -153,6 +165,8 @@ class AlertEvent(Base):
     title: Mapped[str] = mapped_column(String(300))
     message: Mapped[str] = mapped_column(Text, default="")
     severity: Mapped[str] = mapped_column(String(16), default="warning")
+    # central = evaluated by central, collector = matched on the collector (local-only log mode)
+    origin: Mapped[str] = mapped_column(String(16), default="central", server_default=text("'central'"))
     acknowledged: Mapped[bool] = mapped_column(Boolean, default=False)
     acknowledged_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notified_to: Mapped[list] = mapped_column(JSON, default=list)

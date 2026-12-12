@@ -3,13 +3,17 @@ from .models import Agent, AlertEvent, AlertRule, Device, Site, Tenant, UrlMonit
 
 
 def tenant(t: Tenant) -> dict:
-    return {"id": t.id, "name": t.name, "retention_days": t.retention_days, "created_at": t.created_at}
+    return {"id": t.id, "name": t.name, "retention_days": t.retention_days, "upload_logs": t.upload_logs,
+            "created_at": t.created_at}
 
 
-def site(s: Site, tenant_name: str | None = None) -> dict:
+def site(s: Site, t: Tenant) -> dict:
     return {
-        "id": s.id, "tenant_id": s.tenant_id, "tenant_name": tenant_name, "name": s.name,
+        "id": s.id, "tenant_id": s.tenant_id, "tenant_name": t.name, "name": s.name,
         "location": s.location, "config_version": s.config_version, "created_at": s.created_at,
+        "upload_logs": s.upload_logs,  # null = inherit
+        "tenant_upload_logs": t.upload_logs,
+        "effective_upload_logs": s.effective_upload_logs(t),
     }
 
 
@@ -31,8 +35,9 @@ def device(d: Device, site_name: str | None = None, tenant_id: int | None = None
 
 
 def agent(a: Agent, site_name: str | None = None, tenant_id: int | None = None,
-          tenant_name: str | None = None) -> dict:
+          tenant_name: str | None = None, upload_logs: bool | None = None) -> dict:
     return {
+        "effective_upload_logs": upload_logs,
         "id": a.id, "site_id": a.site_id, "site_name": site_name, "tenant_id": tenant_id,
         "tenant_name": tenant_name, "name": a.name, "hostname": a.hostname, "version": a.version,
         "status": a.status, "last_heartbeat": a.last_heartbeat, "buffer_depth": a.buffer_depth,
@@ -62,7 +67,7 @@ def alert_event(e: AlertEvent) -> dict:
     return {
         "id": e.id, "rule_id": e.rule_id, "tenant_id": e.tenant_id, "site_id": e.site_id,
         "device_id": e.device_id, "agent_id": e.agent_id, "title": e.title, "message": e.message,
-        "severity": e.severity, "acknowledged": e.acknowledged, "acknowledged_by": e.acknowledged_by,
+        "severity": e.severity, "origin": e.origin or "central", "acknowledged": e.acknowledged, "acknowledged_by": e.acknowledged_by,
         "notified_to": e.notified_to or [], "notify_error": e.notify_error, "created_at": e.created_at,
     }
 

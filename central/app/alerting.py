@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from datetime import timedelta
 
 from sqlalchemy import or_, select
@@ -9,6 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import notify, serialize
 from .models import Agent, AlertEvent, AlertRule, Device, Site, UrlMonitor
+from .schemas import CollectorAlertIn
+
+SEVERITY_NAMES = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
 from .realtime import hub
 
 log = logging.getLogger("netwatch.alerting")
@@ -33,15 +37,16 @@ class Engine:
         self._last_fired: dict[tuple, float] = {}
         self._cache: dict[tuple, tuple[float, list[AlertRule]]] = {}
         self._down_alerted: set[tuple] = set()  # (rule_id, device_id) with an open "down" alert
+        self._seen_events: OrderedDict[str, None] = OrderedDict()  # collector event ids (at-least-once dedup)
         self.tasks: set[asyncio.Task] = set()
 
     def invalidate(self) -> None:
         self._cache.clear()
 
-    async def rules(self, db: AsyncSession, rule_type: str, tenant_id: int) -> list[AlertRule]:
+    async def rules(self, db: AsyncSession, rule_type: str, tenant_id: int, cached: bool = True) -> list[AlertRule]:
         key = (rule_type, tenant_id)
         hit = self._cache.get(key)
-        if hit and time.monotonic() - hit[0] < 10:
+        if cached and hit and time.monotonic() - hit[0] < 10:
             return hit[1]
         rows = (await db.execute(select(AlertRule).where(
             AlertRule.rule_type == rule_type, AlertRule.enabled.is_(True),
@@ -60,10 +65,10 @@ class Engine:
 
     async def fire(self, db: AsyncSession, rule: AlertRule | None, site: Site, title: str, message: str, *,
                    severity: str | None = None, device_id: int | None = None,
-                   agent_id: int | None = None) -> AlertEvent:
+                   agent_id: int | None = None, origin: str = "central") -> AlertEvent:
         ev = AlertEvent(rule_id=rule.id if rule else None, tenant_id=site.tenant_id, site_id=site.id,
                         device_id=device_id, agent_id=agent_id, title=title[:300], message=message,
-                        severity=severity or (rule.severity if rule else "warning"))
+                        severity=severity or (rule.severity if rule else "warning"), origin=origin)
         db.add(ev)
         await db.commit()  # the notifier uses its own session
         log.info("ALERT %s: %s", ev.id, title)
@@ -94,6 +99,47 @@ class Engine:
                                 f"Matched keyword \"{rule.keyword}\"\n\n{e['ts']}  {e['hostname']} "
                                 f"{e['app_name']} [{e['severity_name']}]\n{e['message']}",
                                 device_id=e["device_id"])
+
+    # ---- keyword matches evaluated on the collector (local-only log mode) ----
+    def _first_seen(self, event_id: str) -> bool:
+        if event_id in self._seen_events:
+            return False
+        self._seen_events[event_id] = None
+        while len(self._seen_events) > 20000:
+            self._seen_events.popitem(last=False)
+        return True
+
+    async def on_collector_alerts(self, db: AsyncSession, site: Site, agent: Agent,
+                                  alerts: list[CollectorAlertIn]) -> dict:
+        """Turn collector-side keyword matches into alert events + e-mail. The collector applies the rule
+        cooldown itself; here we only check the rule is valid for this site and drop retransmissions."""
+        result = {"accepted": 0, "duplicate": 0, "ignored": 0}
+        if not alerts:
+            return result
+        rules = {r.id: r for r in await self.rules(db, "keyword", site.tenant_id)}
+        devices = {d.ip: d for d in (await db.execute(select(Device).where(Device.site_id == site.id))).scalars()}
+        for a in alerts:
+            rule = rules.get(a.rule_id)
+            if rule is None or not rule.keyword:  # disabled/deleted/other tenant's rule
+                result["ignored"] += 1
+                continue
+            if not self._first_seen(f"{agent.id}:{a.event_id}"):
+                result["duplicate"] += 1
+                continue
+            dev = devices.get(a.source_ip)
+            who = f"{dev.name} ({a.source_ip})" if dev else a.source_ip
+            more = f" ({a.match_count} matches)" if a.match_count > 1 else ""
+            await self.fire(
+                db, rule, site, f"{rule.name} on {who}{more}",
+                f"Matched keyword \"{rule.keyword}\" on collector {agent.name} ({site.name}).\n\n"
+                f"{a.ts.isoformat()}  {a.hostname} {a.app_name} [{SEVERITY_NAMES[a.severity]}]\n"
+                f"Matches in this event: {a.match_count}\n\n"
+                f"{site.name} keeps logs local-only (upload_logs = false): the log line itself stays on the "
+                f"site collector and is not stored by NetWatch central.\n"
+                f"View it on the collector: python -m collector.locallogs search \"{rule.keyword}\"",
+                device_id=dev.id if dev else None, agent_id=agent.id, origin="collector")
+            result["accepted"] += 1
+        return result
 
     # ---- device status ----
     async def on_device_status(self, db: AsyncSession, site: Site, dev: Device, old: str, new: str) -> None:

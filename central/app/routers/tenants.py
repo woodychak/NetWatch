@@ -40,9 +40,18 @@ async def update_tenant(tenant_id: int, body: TenantIn, request: Request,
     t = await db.get(Tenant, tenant_id)
     if not t:
         raise HTTPException(404, "Not found")
-    t.name, t.retention_days = body.name, body.retention_days
+    if "upload_logs" not in body.model_fields_set:  # omitted on update = keep current mode
+        body.upload_logs = t.upload_logs
+    mode_changed = t.upload_logs != body.upload_logs
+    old_mode = t.upload_logs
+    t.name, t.retention_days, t.upload_logs = body.name, body.retention_days, body.upload_logs
+    if mode_changed:
+        # every site that inherits (or not - cheap either way) gets the new mode on next heartbeat
+        for site in (await db.execute(select(Site).where(Site.tenant_id == t.id))).scalars():
+            site.config_version += 1
     await audit.record(db, "tenant.update", user=user, target_type="tenant", target_id=t.id,
-                       detail=body.model_dump(), request=request)
+                       detail=body.model_dump() | ({"upload_logs_from": old_mode} if mode_changed else {}),
+                       request=request)
     return serialize.tenant(t)
 
 
@@ -60,18 +69,18 @@ async def delete_tenant(tenant_id: int, request: Request, user: User = Depends(r
 @router.get("/sites")
 async def list_sites(tenant_id: int | None = None, user: User = Depends(current_user),
                      db: AsyncSession = Depends(get_db)):
-    q = select(Site, Tenant.name).join(Tenant).order_by(Tenant.name, Site.name)
+    q = select(Site, Tenant).join(Tenant).order_by(Tenant.name, Site.name)
     if (scope := tenant_scope(user)) is not None:
         q = q.where(Site.tenant_id == scope)
     if tenant_id:
         q = q.where(Site.tenant_id == tenant_id)
-    return [serialize.site(s, tn) for s, tn in (await db.execute(q)).all()]
+    return [serialize.site(s, t) for s, t in (await db.execute(q)).all()]
 
 
 @router.post("/sites", status_code=201)
 async def create_site(body: SiteIn, request: Request, user: User = Depends(require_admin),
                       db: AsyncSession = Depends(get_db)):
-    if not await db.get(Tenant, body.tenant_id):
+    if not (tenant := await db.get(Tenant, body.tenant_id)):
         raise HTTPException(400, "Unknown tenant")
     s = Site(**body.model_dump())
     db.add(s)
@@ -81,7 +90,7 @@ async def create_site(body: SiteIn, request: Request, user: User = Depends(requi
         raise HTTPException(409, "Site name already exists for this tenant")
     await audit.record(db, "site.create", user=user, target_type="site", target_id=s.id,
                        detail=body.model_dump(), request=request)
-    return serialize.site(s)
+    return serialize.site(s, tenant)
 
 
 @router.put("/sites/{site_id}")
@@ -90,10 +99,20 @@ async def update_site(site_id: int, body: SiteIn, request: Request, user: User =
     s = await db.get(Site, site_id)
     if not s:
         raise HTTPException(404, "Not found")
-    s.name, s.location = body.name, body.location
-    await audit.record(db, "site.update", user=user, target_type="site", target_id=s.id,
-                       detail=body.model_dump(), request=request)
-    return serialize.site(s)
+    if body.tenant_id != s.tenant_id:
+        raise HTTPException(400, "Moving a site to another tenant is not supported")
+    tenant = await db.get(Tenant, s.tenant_id)
+    if "upload_logs" not in body.model_fields_set:  # omitted on update = keep (null means inherit)
+        body.upload_logs = s.upload_logs
+    old_mode = s.upload_logs
+    s.name, s.location, s.upload_logs = body.name, body.location, body.upload_logs
+    detail = body.model_dump()
+    if old_mode != body.upload_logs:
+        s.config_version += 1  # push the new log mode to the collector
+        detail["upload_logs_from"] = old_mode
+    await audit.record(db, "site.update", user=user, target_type="site", target_id=s.id, detail=detail,
+                       request=request)
+    return serialize.site(s, tenant)
 
 
 @router.delete("/sites/{site_id}", status_code=204)

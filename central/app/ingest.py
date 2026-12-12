@@ -14,13 +14,17 @@ log = logging.getLogger("netwatch.ingest")
 SEVERITY_NAMES = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
 
 
-async def process(db: AsyncSession, agent: Agent, site: Site, body: IngestIn) -> dict:
+async def process(db: AsyncSession, agent: Agent, site: Site, body: IngestIn, *, upload_logs: bool = True) -> dict:
+    """Store a collector batch. With upload_logs=False raw logs are discarded (never reach ClickHouse);
+    metrics and URL checks are always processed."""
     devices = (await db.execute(select(Device).where(Device.site_id == site.id))).scalars().all()
     by_ip = {d.ip: d for d in devices}
     by_id = {d.id: d for d in devices}
     result = {"logs": 0, "metrics": 0, "url_checks": 0}
-    if body.logs:
+    if body.logs and upload_logs:
         result["logs"] = await process_logs(db, agent, site, body, by_ip)
+    elif body.logs:
+        _warn_dropped(agent, site, len(body.logs))
     if body.metrics:
         from .status import process_metrics
 
@@ -31,6 +35,19 @@ async def process(db: AsyncSession, agent: Agent, site: Site, body: IngestIn) ->
         result["url_checks"] = await process_url_checks(db, site, body.url_checks)
     await db.commit()
     return result
+
+
+_last_drop_warning: dict[int, float] = {}
+
+
+def _warn_dropped(agent: Agent, site: Site, n: int) -> None:
+    import time
+
+    now = time.monotonic()
+    if now - _last_drop_warning.get(agent.id, -1e9) > 60:
+        _last_drop_warning[agent.id] = now
+        log.warning("agent %s sent %d raw logs for local-only site %s - discarded (not stored)", agent.id, n,
+                    site.name)
 
 
 async def process_logs(db: AsyncSession, agent: Agent, site: Site, body: IngestIn, by_ip: dict) -> int:

@@ -18,11 +18,12 @@ router = APIRouter(prefix="/api", tags=["agents"])
 
 @router.get("/agents")
 async def list_agents(user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    q = (select(Agent, Site.name, Site.tenant_id, Tenant.name).join(Site, Agent.site_id == Site.id)
+    q = (select(Agent, Site, Tenant).join(Site, Agent.site_id == Site.id)
          .join(Tenant, Site.tenant_id == Tenant.id).order_by(Tenant.name, Site.name, Agent.name))
     if (scope := tenant_scope(user)) is not None:
         q = q.where(Site.tenant_id == scope)
-    return [serialize.agent(a, sn, tid, tn) for a, sn, tid, tn in (await db.execute(q)).all()]
+    return [serialize.agent(a, s.name, t.id, t.name, s.effective_upload_logs(t))
+            for a, s, t in (await db.execute(q)).all()]
 
 
 @router.post("/agents/{agent_id}/revoke")

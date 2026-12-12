@@ -12,12 +12,14 @@ class LoginIn(BaseModel):
 class TenantIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     retention_days: int = Field(30, ge=1, le=3650)
+    upload_logs: bool = False  # privacy-first: raw logs stay on the collector unless enabled
 
 
 class SiteIn(BaseModel):
     tenant_id: int
     name: str = Field(min_length=1, max_length=120)
     location: str = ""
+    upload_logs: bool | None = None  # None = inherit tenant, True = upload, False = local-only
 
 
 class SnmpV3In(BaseModel):
@@ -185,3 +187,22 @@ class IngestIn(BaseModel):
     logs: list[LogIn] = []
     metrics: list[MetricIn] = []
     url_checks: list[UrlCheckIn] = []
+
+
+class CollectorAlertIn(BaseModel):
+    """A keyword rule matched on the collector (local-only log mode).
+
+    Deliberately carries no log message/raw text: only which rule matched, where and when.
+    """
+    event_id: str = Field(min_length=8, max_length=64)  # collector-generated, for de-duplication
+    rule_id: int
+    ts: datetime
+    source_ip: str = Field(max_length=64)
+    hostname: str = Field("", max_length=255)
+    app_name: str = Field("", max_length=128)
+    severity: int = Field(6, ge=0, le=7)
+    match_count: int = Field(1, ge=1)  # matches folded into this event (cooldown)
+
+
+class CollectorAlertsIn(BaseModel):
+    alerts: list[CollectorAlertIn] = Field(default_factory=list, max_length=1000)

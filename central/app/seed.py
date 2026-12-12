@@ -49,8 +49,10 @@ async def seed(db: AsyncSession) -> None:
         await _ensure_dev_tokens(db)
         return
     log.info("seeding demo data")
-    acme = Tenant(name="Acme Corp", retention_days=30)
-    globex = Tenant(name="Globex Ltd", retention_days=14)
+    # Acme uploads logs to central; Globex is privacy-first: logs stay on the SG-DC1 collector,
+    # central only sees device/website status and collector-side keyword alerts.
+    acme = Tenant(name="Acme Corp", retention_days=30, upload_logs=True)
+    globex = Tenant(name="Globex Ltd", retention_days=14, upload_logs=False)
     db.add_all([acme, globex])
     await db.flush()
     tenants = {"Acme Corp": acme, "Globex Ltd": globex}

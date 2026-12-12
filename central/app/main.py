@@ -9,6 +9,7 @@ from .config import get_settings
 from . import clickhouse, jobs
 from .routers import (agent_api, agents, alerts, auth, dashboard, devices, logs, monitors, settings, tenants,
                       users, ws)
+from .migrate import migrate
 from .seed import seed
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -20,6 +21,7 @@ async def init_db() -> None:
         try:
             async with dbmod.engine.begin() as conn:
                 await conn.run_sync(dbmod.Base.metadata.create_all)
+                await conn.run_sync(migrate)  # additive, idempotent column migrations
             return
         except Exception as exc:  # noqa: BLE001 - wait for postgres
             log.warning("database not ready (%s), retrying", exc)
