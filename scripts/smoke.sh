@@ -37,10 +37,26 @@ check "2 collectors online (mTLS heartbeat)" '[ "$(echo "$AG" | json "sum(1 for 
 
 LOGS=$(curl -s "$BASE/api/logs?limit=1" -H "$A" | json 'd["total"]')
 check "syslog arriving in ClickHouse ($LOGS rows)" '[ "${LOGS:-0}" -gt 0 ]'
-for ip in 10.89.0.11 10.89.0.12 10.89.0.13 10.89.0.14 10.89.0.21 10.89.0.22; do
+for ip in 10.89.0.11 10.89.0.12 10.89.0.13 10.89.0.14; do
   n=$(curl -s "$BASE/api/logs?limit=1&ip=$ip" -H "$A" | json 'd["total"]')
   check "logs from simulated device $ip ($n)" '[ "${n:-0}" -gt 0 ]'
 done
+
+# upload_logs: Acme/HK-DC1 uploads, Globex/SG-DC1 is local-only (seed defaults)
+SITES=$(curl -s "$BASE/api/sites" -H "$A")
+check "HK-DC1 effective mode = upload" '[ "$(echo "$SITES" | json "[s[\"effective_upload_logs\"] for s in d if s[\"name\"]==\"HK-DC1\"][0]")" = True ]'
+check "SG-DC1 effective mode = local-only" '[ "$(echo "$SITES" | json "[s[\"effective_upload_logs\"] for s in d if s[\"name\"]==\"SG-DC1\"][0]")" = False ]'
+SINCE=$(python3 -c "from datetime import datetime,timedelta,timezone; print((datetime.now(timezone.utc)-timedelta(minutes=2)).strftime('%Y-%m-%dT%H:%M:%SZ'))")
+for ip in 10.89.0.21 10.89.0.22; do  # (older rows may exist from before a switch to local-only)
+  n=$(curl -s "$BASE/api/logs?limit=1&ip=$ip&from=$SINCE" -H "$A" | json 'd["total"]')
+  check "local-only device $ip: 0 raw logs in central, last 2 min ($n)" '[ "${n:-1}" = 0 ]'
+done
+check "collector-sg reports log_mode=local" '[ "$(echo "$AG" | json "[a[\"info\"].get(\"log_mode\") for a in d if a[\"site_name\"]==\"SG-DC1\"][0]")" = local ]'
+LOCAL=$(docker compose exec -T collector-sg python -m collector.locallogs stats 2>/dev/null | awk '/^rows:/{print $2}')
+check "SG-DC1 logs kept on collector ($LOCAL rows)" '[ "${LOCAL:-0}" -gt 0 ]'
+SGUP=$(curl -s "$BASE/api/devices?site_id=2" -H "$A" | json 'sum(1 for x in d if x["status"] in ("up","degraded"))')
+check "local-only site still reports device status ($SGUP/2 up)" '[ "${SGUP:-0}" -ge 1 ]'
+
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'
 MARK="smoke-$RANDOM-$RANDOM"

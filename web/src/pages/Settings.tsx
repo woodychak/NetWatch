@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
-import { ErrorBox, Field, Modal, useData } from "../components/ui";
+import { ErrorBox, Field, LogModeBadge, Modal, useData } from "../components/ui";
 import type { Site, Tenant } from "../types";
 
 interface Smtp { host: string; port: number; security: string; username: string; password_set: boolean; from_addr: string; enabled: boolean; allowed_hosts: string[] }
@@ -78,74 +78,129 @@ function TenantsSites() {
   const sites = useData(() => api<Site[]>("/api/sites"));
   const [editT, setEditT] = useState<Partial<Tenant> | null>(null);
   const [editS, setEditS] = useState<Partial<Site> | null>(null);
+  const reload = () => { tenants.reload(); sites.reload(); };
   return (
     <>
       <div className="card">
-        <div className="card-head"><h2>Tenants</h2><button onClick={() => setEditT({ retention_days: 30 })}>Add tenant</button></div>
+        <div className="card-head"><h2>Tenants</h2><button onClick={() => setEditT({ retention_days: 30, upload_logs: false })}>Add tenant</button></div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Tenant</th><th>Log retention</th><th>Sites</th></tr></thead>
+          <thead><tr><th>Tenant</th><th>Log mode (default for sites)</th><th>Central log retention</th><th>Sites</th></tr></thead>
           <tbody>{(tenants.data || []).map((t) => (
-            <tr key={t.id} className="click" onClick={() => setEditT(t)}><td><b>{t.name}</b></td><td>{t.retention_days} days</td><td>{(sites.data || []).filter((s) => s.tenant_id === t.id).map((s) => s.name).join(", ")}</td></tr>
+            <tr key={t.id} className="click" onClick={() => setEditT(t)}>
+              <td><b>{t.name}</b></td><td><LogModeBadge upload={t.upload_logs} /></td>
+              <td>{t.upload_logs ? `${t.retention_days} days` : <span className="muted">{t.retention_days} days (unused while local-only)</span>}</td>
+              <td>{(sites.data || []).filter((s) => s.tenant_id === t.id).map((s) => s.name).join(", ")}</td>
+            </tr>
           ))}</tbody>
         </table></div>
       </div>
       <div className="card">
-        <div className="card-head"><h2>Sites</h2><button onClick={() => setEditS({ tenant_id: tenants.data?.[0]?.id, location: "" })}>Add site</button></div>
+        <div className="card-head"><h2>Sites</h2><button onClick={() => setEditS({ tenant_id: tenants.data?.[0]?.id, location: "", upload_logs: null })}>Add site</button></div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Site</th><th>Tenant</th><th>Location</th><th>Config version</th></tr></thead>
+          <thead><tr><th>Site</th><th>Tenant</th><th>Effective log mode</th><th>Location</th><th>Config version</th></tr></thead>
           <tbody>{(sites.data || []).map((s) => (
-            <tr key={s.id} className="click" onClick={() => setEditS(s)}><td><b>{s.name}</b></td><td>{s.tenant_name}</td><td>{s.location}</td><td>v{s.config_version}</td></tr>
+            <tr key={s.id} className="click" onClick={() => setEditS(s)}>
+              <td><b>{s.name}</b></td><td>{s.tenant_name}</td>
+              <td><LogModeBadge upload={s.effective_upload_logs} inherited={s.upload_logs === null} /></td>
+              <td>{s.location}</td><td>v{s.config_version}</td>
+            </tr>
           ))}</tbody>
         </table></div>
+        <p className="note mt">
+          <b>Local-only</b>: raw syslog stays on the site collector (local SQLite with retention). Central still receives device health,
+          website checks, heartbeats and keyword alerts matched on the collector — never the log lines. <b>Upload logs</b>: logs are
+          forwarded to central and searchable under <i>Logs</i>. Changes reach the collector on its next heartbeat (≈15 s).
+        </p>
       </div>
-      {editT && <SimpleForm title={editT.id ? "Edit tenant" : "New tenant"} path={editT.id ? `/api/tenants/${editT.id}` : "/api/tenants"} method={editT.id ? "PUT" : "POST"}
-        initial={{ name: editT.name || "", retention_days: editT.retention_days || 30 }}
-        fields={[["name", "Name", "text"], ["retention_days", "Log retention (days)", "number"]]}
-        onDelete={editT.id ? `/api/tenants/${editT.id}` : undefined}
-        onClose={() => setEditT(null)} onSaved={() => { setEditT(null); tenants.reload(); sites.reload(); }} />}
-      {editS && <SimpleForm title={editS.id ? "Edit site" : "New site"} path={editS.id ? `/api/sites/${editS.id}` : "/api/sites"} method={editS.id ? "PUT" : "POST"}
-        initial={{ tenant_id: editS.tenant_id, name: editS.name || "", location: editS.location || "" }}
-        fields={[["tenant_id", "Tenant", (tenants.data || []).map((t) => [t.id, t.name])], ["name", "Name", "text"], ["location", "Location", "text"]]}
-        onDelete={editS.id ? `/api/sites/${editS.id}` : undefined}
-        onClose={() => setEditS(null)} onSaved={() => { setEditS(null); sites.reload(); }} />}
+      {editT && <TenantForm t={editT} onClose={() => setEditT(null)} onSaved={() => { setEditT(null); reload(); }} />}
+      {editS && <SiteForm s={editS} tenants={tenants.data || []} onClose={() => setEditS(null)} onSaved={() => { setEditS(null); reload(); }} />}
     </>
   );
 }
 
-export function SimpleForm({ title, path, method, initial, fields, onClose, onSaved, onDelete }: {
-  title: string; path: string; method: string; initial: Record<string, any>;
-  fields: [string, string, string | (string | number)[][]][]; onClose: () => void; onSaved: () => void; onDelete?: string;
+function Seg<T extends string | number | boolean | null>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return (
+    <div className="seg" role="radiogroup">
+      {options.map(([v, label]) => (
+        <button key={String(v)} type="button" role="radio" aria-checked={value === v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>{label}</button>
+      ))}
+    </div>
+  );
+}
+
+function FormShell({ title, error, onClose, onSave, onDelete, children }: {
+  title: string; error: unknown; onClose: () => void; onSave: () => void; onDelete?: () => void; children: ReactNode;
 }) {
-  const [f, setF] = useState<Record<string, any>>(initial);
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div className="form-grid">{children}</div>
+      <ErrorBox error={error} />
+      <div className="actions">
+        {onDelete && <button className="danger" style={{ marginRight: "auto" }} onClick={onDelete}>Delete</button>}
+        <button className="secondary" onClick={onClose}>Cancel</button><button onClick={onSave}>Save</button>
+      </div>
+    </Modal>
+  );
+}
+
+async function confirmDelete(path: string, onSaved: () => void, setError: (e: unknown) => void) {
+  if (!confirm("Delete? Everything below it (sites, devices, agents) is removed too.")) return;
+  try { await api(path, { method: "DELETE" }); onSaved(); } catch (e) { setError(e); }
+}
+
+function TenantForm({ t, onClose, onSaved }: { t: Partial<Tenant>; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState({ name: t.name || "", retention_days: t.retention_days || 30, upload_logs: !!t.upload_logs });
   const [error, setError] = useState<unknown>(null);
   const save = async () => {
     try {
-      const body: Record<string, any> = {};
-      fields.forEach(([k, , t]) => { body[k] = t === "number" || Array.isArray(t) ? Number(f[k]) : f[k]; });
-      await api(path, { method, body });
+      await api(t.id ? `/api/tenants/${t.id}` : "/api/tenants", { method: t.id ? "PUT" : "POST", body: { ...f, retention_days: Number(f.retention_days) } });
       onSaved();
     } catch (e) { setError(e); }
   };
-  const del = async () => {
-    if (!onDelete || !confirm("Delete? Everything below it (sites, devices, agents) is removed too.")) return;
-    try { await api(onDelete, { method: "DELETE" }); onSaved(); } catch (e) { setError(e); }
+  return (
+    <FormShell title={t.id ? "Edit tenant" : "New tenant"} error={error} onClose={onClose} onSave={save}
+      onDelete={t.id ? () => confirmDelete(`/api/tenants/${t.id}`, onSaved, setError) : undefined}>
+      <Field label="Name"><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+      <Field label="Central log retention (days)"><input type="number" value={f.retention_days} onChange={(e) => setF({ ...f, retention_days: Number(e.target.value) })} /></Field>
+      <div className="field full">
+        <span>Log mode (default for this tenant's sites)</span>
+        <Seg value={f.upload_logs} options={[[false, "⌂ Local-only"], [true, "↑ Upload logs"]]} onChange={(v) => setF({ ...f, upload_logs: v })} />
+        <div className="seg-help">{f.upload_logs
+          ? "Raw logs are forwarded to central (ClickHouse) and searchable in NetWatch."
+          : "Raw logs stay on each site collector. Central only receives device/website status and alerts."}
+          {" "}Sites can override this.</div>
+      </div>
+    </FormShell>
+  );
+}
+
+function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants: Tenant[]; onClose: () => void; onSaved: () => void }) {
+  const [f, setF] = useState({ tenant_id: s.tenant_id ?? tenants[0]?.id, name: s.name || "", location: s.location || "", upload_logs: s.upload_logs ?? null });
+  const [error, setError] = useState<unknown>(null);
+  const tenant = tenants.find((t) => t.id === Number(f.tenant_id));
+  const effective = f.upload_logs ?? !!tenant?.upload_logs;
+  const save = async () => {
+    try {
+      await api(s.id ? `/api/sites/${s.id}` : "/api/sites", { method: s.id ? "PUT" : "POST", body: { ...f, tenant_id: Number(f.tenant_id) } });
+      onSaved();
+    } catch (e) { setError(e); }
   };
   return (
-    <Modal title={title} onClose={onClose}>
-      <div className="form-grid">
-        {fields.map(([k, label, t]) => (
-          <Field key={k} label={label}>
-            {Array.isArray(t)
-              ? <select value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })}>{t.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select>
-              : <input type={t} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} />}
-          </Field>
-        ))}
+    <FormShell title={s.id ? "Edit site" : "New site"} error={error} onClose={onClose} onSave={save}
+      onDelete={s.id ? () => confirmDelete(`/api/sites/${s.id}`, onSaved, setError) : undefined}>
+      <Field label="Tenant" hint={s.id ? "A site cannot be moved to another tenant" : undefined}>
+        <select value={f.tenant_id} disabled={!!s.id} onChange={(e) => setF({ ...f, tenant_id: Number(e.target.value) })}>
+          {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Name"><input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+      <Field label="Location"><input value={f.location} onChange={(e) => setF({ ...f, location: e.target.value })} /></Field>
+      <div className="field full">
+        <span>Log mode</span>
+        <Seg value={f.upload_logs} onChange={(v) => setF({ ...f, upload_logs: v })}
+          options={[[null, `Inherit tenant (${tenant?.upload_logs ? "upload" : "local-only"})`], [true, "↑ Upload logs"], [false, "⌂ Local-only"]]} />
+        <div className="seg-help">Effective: <LogModeBadge upload={effective} inherited={f.upload_logs === null} /></div>
       </div>
-      <ErrorBox error={error} />
-      <div className="actions">
-        {onDelete && <button className="danger" style={{ marginRight: "auto" }} onClick={del}>Delete</button>}
-        <button className="secondary" onClick={onClose}>Cancel</button><button onClick={save}>Save</button>
-      </div>
-    </Modal>
+    </FormShell>
   );
 }

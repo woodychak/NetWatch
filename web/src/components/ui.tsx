@@ -24,6 +24,18 @@ export function StatusBadge({ status, title }: { status: string; title?: string 
   );
 }
 
+/** Effective log mode of a site: raw logs uploaded to central, or kept on the site collector. */
+export function LogModeBadge({ upload, inherited }: { upload: boolean | null | undefined; inherited?: boolean }) {
+  if (upload == null) return <span className="badge muted">—</span>;
+  return (
+    <span className={`badge ${upload ? "info" : "good"}`}
+      title={upload ? "Raw logs are forwarded to central and searchable here" : "Raw logs stay on the site collector; central only receives status and alerts"}>
+      <span aria-hidden>{upload ? "↑" : "⌂"}</span> {upload ? "Upload logs" : "Local-only"}
+      {inherited !== undefined && <span style={{ fontWeight: 400, opacity: 0.8 }}>· {inherited ? "inherited" : "override"}</span>}
+    </span>
+  );
+}
+
 export function SeverityTag({ sev, name }: { sev: number; name: string }) {
   const cls = sev <= 2 ? "critical" : sev === 3 ? "serious" : sev === 4 ? "warning" : "muted";
   return <span className={`sev ${cls}`}>{name}</span>;

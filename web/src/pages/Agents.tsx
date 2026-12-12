@@ -3,7 +3,7 @@ import { api } from "../api";
 import { useAuth } from "../auth";
 import { ago, dt } from "../fmt";
 import { useLive } from "../live";
-import { Empty, ErrorBox, Field, Modal, StatusBadge, useData, useTick } from "../components/ui";
+import { Empty, ErrorBox, Field, LogModeBadge, Modal, StatusBadge, useData, useTick } from "../components/ui";
 import type { Agent, Site } from "../types";
 
 interface Token { id: number; site_name: string; token_prefix: string; description: string; expires_at: string; max_uses: number; uses: number; valid: boolean; created_by: string }
@@ -21,12 +21,12 @@ export default function Agents() {
   return (
     <>
       <div className="page-head">
-        <div><h1>Collectors</h1><p>Site agents connect outbound to central over mutual TLS; logs are buffered locally while offline</p></div>
+        <div><h1>Collectors</h1><p>Site agents connect outbound to central over mutual TLS. Upload sites buffer logs locally while offline; local-only sites keep raw logs on the collector and send only status and alerts</p></div>
         {isAdmin && <button onClick={() => setNewTok(true)}>New enrolment token</button>}
       </div>
       <div className="card">
         <div className="table-wrap"><table>
-          <thead><tr><th>Collector</th><th>Status</th><th>Tenant / Site</th><th>Version</th><th>Last heartbeat</th><th>Buffered</th><th>Forwarded</th><th>Certificate</th>{isAdmin && <th />}</tr></thead>
+          <thead><tr><th>Collector</th><th>Status</th><th>Tenant / Site</th><th>Version</th><th>Last heartbeat</th><th>Log mode</th><th>Buffered</th><th>Forwarded</th><th>Certificate</th>{isAdmin && <th />}</tr></thead>
           <tbody>{(agents.data || []).map((a) => (
             <tr key={a.id}>
               <td><b>{a.name}</b><div className="muted">{a.hostname}</div></td>
@@ -34,6 +34,12 @@ export default function Agents() {
               <td>{a.tenant_name}<div className="muted">{a.site_name}</div></td>
               <td>{a.version || "—"}<div className="muted">config v{a.config_version_applied}</div></td>
               <td className="nowrap">{ago(a.last_heartbeat)}</td>
+              <td>
+                <LogModeBadge upload={a.effective_upload_logs} />
+                {a.info?.log_mode && (a.info.log_mode === "upload") !== a.effective_upload_logs
+                  ? <div className="muted">applying on next heartbeat…</div>
+                  : !a.effective_upload_logs && <div className="muted">{(a.info?.local_logs_stored ?? 0).toLocaleString()} logs on collector · {(a.info?.local_alerts_sent ?? 0).toLocaleString()} alerts sent</div>}
+              </td>
               <td>{a.buffer_depth.toLocaleString()} rows</td>
               <td>{(a.info?.rows_forwarded ?? 0).toLocaleString()}</td>
               <td className="mono" style={{ fontSize: 12 }}>{a.cert_fingerprint ? `${a.cert_fingerprint.slice(0, 16)}…` : "—"}<div className="muted">expires {a.cert_expires_at ? new Date(a.cert_expires_at).toLocaleDateString() : "—"}</div></td>

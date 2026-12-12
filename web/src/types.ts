@@ -1,7 +1,10 @@
 export type Role = "admin" | "viewer";
 export interface Me { id: number; email: string; full_name: string; role: Role; tenant_id: number | null; tenant_name: string | null }
-export interface Tenant { id: number; name: string; retention_days: number }
-export interface Site { id: number; tenant_id: number; tenant_name: string | null; name: string; location: string; config_version: number }
+export interface Tenant { id: number; name: string; retention_days: number; upload_logs: boolean }
+export interface Site {
+  id: number; tenant_id: number; tenant_name: string | null; name: string; location: string; config_version: number;
+  /** null = inherit tenant */ upload_logs: boolean | null; tenant_upload_logs: boolean; effective_upload_logs: boolean;
+}
 export interface Device {
   id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null;
   name: string; ip: string; vendor: string; device_type: string; model: string;
@@ -13,7 +16,7 @@ export interface Device {
 export interface Agent {
   id: number; site_id: number; site_name: string | null; tenant_name: string | null; name: string; hostname: string; version: string;
   status: string; last_heartbeat: string | null; buffer_depth: number; cert_fingerprint: string | null; cert_expires_at: string | null;
-  config_version_applied: number; enrolled_at: string; info: Record<string, any>;
+  config_version_applied: number; enrolled_at: string; info: Record<string, any>; effective_upload_logs: boolean | null;
 }
 export interface LogRow {
   ts: string; tenant_id: number; site_id: number; site_name: string | null; device_id: number | null; device_name: string | null;
@@ -21,7 +24,7 @@ export interface LogRow {
 }
 export interface AlertEvent {
   id: number; rule_id: number | null; tenant_id: number; site_id: number | null; device_id: number | null; title: string; message: string;
-  severity: string; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null; created_at: string;
+  severity: string; origin: "central" | "collector"; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null; created_at: string;
 }
 export interface Monitor {
   id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null; name: string; url: string;

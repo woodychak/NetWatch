@@ -54,6 +54,12 @@ export default function Logs() {
 
   return (
     <>
+      {(sites.data || []).some((s) => !s.effective_upload_logs) && (
+        <p className="note" style={{ marginBottom: 12 }}>
+          <b>Local-only sites:</b> {(sites.data || []).filter((s) => !s.effective_upload_logs).map((s) => `${s.tenant_name} / ${s.name}`).join(", ")} —
+          raw logs stay on the site collector and are not searchable here. Keyword alerts from those sites still arrive under <i>Alerts</i>.
+        </p>
+      )}
       <div className="page-head">
         <div><h1>Log search</h1><p>Syslog from all collectors · filter by time, source IP, device, severity and keywords</p></div>
         <div className="toolbar">

@@ -55,7 +55,7 @@ function Events() {
             <tr key={e.id} className="click" onClick={() => setOpen(e)}>
               <td className="nowrap mono">{dt(e.created_at)}</td>
               <td><StatusBadge status={e.severity} /></td>
-              <td>{e.title}</td>
+              <td>{e.title}{e.origin === "collector" && <> <span className="badge muted" title="Keyword matched on the site collector (local-only site); the log line stays on site">matched on collector</span></>}</td>
               <td style={{ fontSize: 12.5 }}>{e.notified_to.length ? e.notified_to.join(", ") : <span className="muted">{e.notify_error || "pending"}</span>}</td>
               <td onClick={(x) => x.stopPropagation()} className="nowrap">
                 {e.acknowledged ? <span className="muted">ack · {e.acknowledged_by}</span> : isAdmin && <button className="secondary small" onClick={() => ack(e.id)}>Acknowledge</button>}
@@ -70,6 +70,7 @@ function Events() {
           <dl className="kv">
             <dt>Time</dt><dd>{dt(open.created_at)}</dd>
             <dt>Severity</dt><dd><StatusBadge status={open.severity} /></dd>
+            <dt>Evaluated</dt><dd>{open.origin === "collector" ? "On the site collector (local-only logs)" : "Central"}</dd>
             <dt>E-mailed to</dt><dd>{open.notified_to.join(", ") || "—"}</dd>
             {open.notify_error && <><dt>E-mail error</dt><dd>{open.notify_error}</dd></>}
           </dl>
