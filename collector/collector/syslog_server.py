@@ -10,13 +10,14 @@ log = logging.getLogger("collector.syslog")
 
 
 class SyslogSink:
-    """Collects parsed messages in memory and flushes them to the durable buffer in batches."""
+    """Collects parsed messages in memory and flushes them in batches to the log router
+    (upload buffer or local store, depending on the site's upload_logs mode)."""
 
-    def __init__(self, buffer, flush_every: float = 0.5) -> None:
-        self.buffer = buffer
+    def __init__(self, router, stats: Counter, flush_every: float = 0.5) -> None:
+        self.router = router
         self.pending: list[dict] = []
         self.flush_every = flush_every
-        self.stats = Counter()
+        self.stats = stats
 
     def add(self, data: bytes, source_ip: str, transport: str) -> None:
         try:
@@ -29,7 +30,7 @@ class SyslogSink:
     def flush(self) -> None:
         if self.pending:
             items, self.pending = self.pending, []
-            self.buffer.put_many("logs", items)
+            self.router.route(items)
 
     async def run(self) -> None:
         while True:

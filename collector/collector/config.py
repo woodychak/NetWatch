@@ -24,6 +24,10 @@ class Config:
     syslog_tls_cert: str = field(default_factory=lambda: os.environ.get("SYSLOG_TLS_CERT", "/certs/syslog.crt"))
     syslog_tls_key: str = field(default_factory=lambda: os.environ.get("SYSLOG_TLS_KEY", "/certs/syslog.key"))
 
+    # local-only mode (upload_logs = false): raw log retention on the collector
+    local_log_retention_days: int = field(default_factory=lambda: _int("LOCAL_LOG_RETENTION_DAYS", 30))
+    local_log_max_rows: int = field(default_factory=lambda: _int("LOCAL_LOG_MAX_ROWS", 2_000_000))
+
     buffer_max_rows: int = field(default_factory=lambda: _int("BUFFER_MAX_ROWS", 1_000_000))
     batch_size: int = field(default_factory=lambda: _int("BATCH_SIZE", 500))
     flush_interval: float = field(default_factory=lambda: float(os.environ.get("FLUSH_INTERVAL", 2)))

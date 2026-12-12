@@ -59,6 +59,17 @@ class Buffer:
             self._db.execute("COMMIT")
             self._depth = max(0, self._depth - len(ids))
 
+    def take_kind(self, kind: str) -> list[dict]:
+        """Atomically remove and return every queued row of one kind (used when a site switches to
+        local-only: queued raw logs are moved to the local store instead of being uploaded)."""
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            rows = self._db.execute("SELECT id, payload FROM queue WHERE kind = ? ORDER BY id", (kind,)).fetchall()
+            self._db.execute("DELETE FROM queue WHERE kind = ?", (kind,))
+            self._db.execute("COMMIT")
+            self._depth = max(0, self._depth - len(rows))
+        return [json.loads(p) for _, p in rows]
+
     def depth(self) -> int:
         return self._depth
 

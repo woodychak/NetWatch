@@ -96,6 +96,9 @@ services:
       CENTRAL_URL: https://web:8443
       AGENT_NAME: collector-hk-dc1
       ENROLLMENT_TOKEN: dev-enroll-hk-dc1
+      # raw-log retention on the collector when the site is local-only (upload_logs = false)
+      LOCAL_LOG_RETENTION_DAYS: 30
+      LOCAL_LOG_MAX_ROWS: 2000000
       CENTRAL_CA_CERT: /certs/ca.crt
       SYSLOG_UDP_PORT: "5514"
       SYSLOG_TCP_PORT: "5514"
@@ -122,6 +125,9 @@ services:
       <<: *collector-env
       AGENT_NAME: collector-sg-dc1
       ENROLLMENT_TOKEN: dev-enroll-sg-dc1
+      # raw-log retention on the collector when the site is local-only (upload_logs = false)
+      LOCAL_LOG_RETENTION_DAYS: 30
+      LOCAL_LOG_MAX_ROWS: 2000000
     volumes:
       - certs:/certs:ro
       - collector-sg-data:/data

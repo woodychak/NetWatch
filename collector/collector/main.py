@@ -10,6 +10,8 @@ from .buffer import Buffer
 from .config import VERSION, Config
 from .enroll import Identity, enroll
 from .forwarder import Central, Forwarder
+from .local_store import LocalLogStore
+from .logmode import LogRouter
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,10 +26,26 @@ async def main() -> None:
     buffer = Buffer(os.path.join(cfg.data_dir, "buffer.db"), cfg.buffer_max_rows)
     log.info("local buffer has %d pending rows", buffer.depth())
 
+    stats: Counter = Counter()
+    store = LocalLogStore(os.path.join(cfg.data_dir, "local_logs.db"), cfg.local_log_retention_days,
+                          cfg.local_log_max_rows)
+    router = LogRouter(buffer, store, stats)
+    cached = Forwarder.read_cached_config(cfg)
+    if cached:
+        router.apply_config(cached)  # log mode known before the first syslog message is routed
+    log.info("log mode %s; local log store has %d rows", router.mode, store.count())
+
     # Syslog starts before enrolment so nothing is lost while waiting for central.
-    sink = syslog_server.SyslogSink(buffer)
+    sink = syslog_server.SyslogSink(router, stats)
     servers = await syslog_server.start(sink, cfg)
-    tasks = [asyncio.create_task(sink.run())]
+
+    async def prune_loop():
+        while True:
+            await asyncio.sleep(300)
+            await asyncio.to_thread(store.prune)
+            stats["local_logs_stored"], stats["local_logs_pruned"] = store.count(), store.pruned
+
+    tasks = [asyncio.create_task(sink.run()), asyncio.create_task(prune_loop())]
 
     ident = Identity(cfg.data_dir)
     await enroll(cfg, ident)
@@ -35,7 +53,12 @@ async def main() -> None:
 
     from .pollers import Pollers  # noqa: WPS433
 
-    pollers = Pollers(buffer, sink.stats)
+    pollers = Pollers(buffer, stats)
+
+    def on_config(c: dict) -> None:
+        router.apply_config(c)
+        pollers.apply_config(c)
+
     reenrolling = asyncio.Lock()
 
     async def on_unknown_cert():
@@ -47,8 +70,8 @@ async def main() -> None:
             await enroll(cfg, ident)
             await central.reload()
 
-    fwd = Forwarder(cfg, central, buffer, sink.stats, pollers.apply_config, on_unknown_cert)
-    if cached := fwd.load_cached_config():
+    fwd = Forwarder(cfg, central, buffer, stats, on_config, on_unknown_cert, router)
+    if cached:
         log.info("using cached config v%s until central is reachable", cached.get("config_version"))
         pollers.apply_config(cached)
 
@@ -66,6 +89,7 @@ async def main() -> None:
     for s in servers:
         s.close()
     buffer.close()
+    store.close()
 
 
 if __name__ == "__main__":

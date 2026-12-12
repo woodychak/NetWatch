@@ -42,17 +42,20 @@ class Central:
 
 
 class Forwarder:
-    def __init__(self, cfg: Config, central: Central, buffer, stats, on_config, on_unknown_cert) -> None:
+    def __init__(self, cfg: Config, central: Central, buffer, stats, on_config, on_unknown_cert,
+                 router=None) -> None:
         self.cfg, self.central, self.buffer, self.stats = cfg, central, buffer, stats
+        self.router = router  # LogRouter: decides whether raw logs may leave the site
         self.on_config, self.on_unknown_cert = on_config, on_unknown_cert
         self.config_version = 0
         self.connected: bool | None = None
         self.started = time.monotonic()
         self.config_path = os.path.join(cfg.data_dir, "config.json")
 
-    def load_cached_config(self) -> dict | None:
+    @staticmethod
+    def read_cached_config(cfg: Config) -> dict | None:
         try:
-            with open(self.config_path) as f:
+            with open(os.path.join(cfg.data_dir, "config.json")) as f:
                 return json.load(f)
         except (OSError, ValueError):
             return None
@@ -74,31 +77,61 @@ class Forwarder:
                 await self.on_unknown_cert()
             raise AgentRejected(f"{r.status_code} {detail}")
 
+    async def _post_batch(self, path: str, rows: list, body: dict) -> dict | None:
+        """POST one batch; ack its rows on success or on a permanent 400/422 rejection."""
+        r = await self.central.post(path, body)
+        await self._check(r)
+        if r.status_code in (400, 422):
+            log.error("central rejected batch as invalid (%s): %s - dropping %d rows",
+                      r.status_code, r.text[:300], len(rows))
+            self.stats["rows_rejected"] += len(rows)
+            await asyncio.to_thread(self.buffer.ack, [i for i, _, _ in rows])
+            return None
+        r.raise_for_status()
+        await asyncio.to_thread(self.buffer.ack, [i for i, _, _ in rows])
+        self.stats["rows_forwarded"] += len(rows)
+        return r.json()
+
+    async def upload_once(self) -> int:
+        """Upload one batch from the buffer. Returns the number of rows handled."""
+        rows = await asyncio.to_thread(self.buffer.peek, self.cfg.batch_size)
+        if not rows:
+            return 0
+        alert_rows = [r for r in rows if r[1] == "alerts"]
+        data_rows = [r for r in rows if r[1] != "alerts"]
+        if self.router is not None and not self.router.upload_logs:
+            # raced with a switch to local-only: raw logs never leave the site
+            stray = [r for r in data_rows if r[1] == "logs"]
+            if stray:
+                await asyncio.to_thread(self.buffer.ack, [i for i, _, _ in stray])
+                self.router.keep_local([p for _, _, p in stray])
+                data_rows = [r for r in data_rows if r[1] != "logs"]
+        if alert_rows:
+            res = await self._post_batch("/agent/v1/alerts", alert_rows,
+                                         {"alerts": [p for _, _, p in alert_rows]})
+            if res:
+                self.stats["local_alerts_sent"] += res.get("accepted", 0)
+        if data_rows:
+            body = {"logs": [], "metrics": [], "url_checks": []}
+            for _, kind, payload in data_rows:
+                body.setdefault(kind, []).append(payload)
+            res = await self._post_batch("/agent/v1/ingest", data_rows, body)
+            if res and res.get("logs_dropped"):
+                # central says this site is local-only (defence in depth): keep the logs here instead
+                log.warning("central: %s - storing them locally and refreshing config", res.get("detail", ""))
+                if self.router is not None:
+                    self.router.keep_local(body["logs"])
+                await self.fetch_config()
+        self._set_connected(True)
+        return len(rows)
+
     async def upload_loop(self) -> None:
         delay = 1.0
         while True:
-            rows = await asyncio.to_thread(self.buffer.peek, self.cfg.batch_size)
-            if not rows:
-                await asyncio.sleep(self.cfg.flush_interval)
-                continue
-            body = {"logs": [], "metrics": [], "url_checks": []}
-            for _, kind, payload in rows:
-                body.setdefault(kind, []).append(payload)
             try:
-                r = await self.central.post("/agent/v1/ingest", body)
-                await self._check(r)
-                if r.status_code in (400, 422):
-                    log.error("central rejected batch as invalid (%s): %s - dropping %d rows",
-                              r.status_code, r.text[:300], len(rows))
-                    self.stats["rows_rejected"] += len(rows)
-                    await asyncio.to_thread(self.buffer.ack, [i for i, _, _ in rows])
-                    continue
-                r.raise_for_status()
-                await asyncio.to_thread(self.buffer.ack, [i for i, _, _ in rows])
-                self.stats["rows_forwarded"] += len(rows)
-                self._set_connected(True)
+                n = await self.upload_once()
                 delay = 1.0
-                if len(rows) < self.cfg.batch_size:
+                if n < self.cfg.batch_size:
                     await asyncio.sleep(self.cfg.flush_interval)
             except (httpx.HTTPError, AgentRejected) as exc:
                 self._set_connected(False, str(exc) or type(exc).__name__)
@@ -126,8 +159,9 @@ class Forwarder:
         with open(tmp, "w") as f:
             json.dump(cfg, f)
         os.replace(tmp, self.config_path)
-        log.info("applied config v%s: %d devices, %d URL monitors", cfg["config_version"],
-                 len(cfg.get("devices", [])), len(cfg.get("url_monitors", [])))
+        log.info("applied config v%s: %d devices, %d URL monitors, %d keyword rules, upload_logs=%s",
+                 cfg["config_version"], len(cfg.get("devices", [])), len(cfg.get("url_monitors", [])),
+                 len(cfg.get("keyword_rules", [])), cfg.get("upload_logs", False))
         self.on_config(cfg)
 
     async def heartbeat_loop(self) -> None:
