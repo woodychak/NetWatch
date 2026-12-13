@@ -4,6 +4,14 @@ export interface Tenant { id: number; name: string; retention_days: number; uplo
 export interface Site {
   id: number; tenant_id: number; tenant_name: string | null; name: string; location: string; config_version: number;
   /** null = inherit tenant */ upload_logs: boolean | null; tenant_upload_logs: boolean; effective_upload_logs: boolean;
+  /** collector local-log retention; null = collector default */
+  local_log_retention_days: number | null; local_log_max_rows: number | null;
+  local_log_retention_reported: RetentionReport[];
+}
+/** What a site's collector last reported in its heartbeat (null fields = collector older than 0.3.0). */
+export interface RetentionReport {
+  agent_id: number; agent_name: string; status: string; version: string; last_heartbeat: string | null;
+  retention_days: number | null; max_rows: number | null; source: "central" | "default" | null;
 }
 export interface Device {
   id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null;

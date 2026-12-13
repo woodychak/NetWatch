@@ -63,6 +63,19 @@ check "remote search of SG-DC1 collector returns rows ($(echo "$RQ" | json 'd.ge
   '[ "$(echo "$RQ" | json "d.get(\"count\",0) > 0 and d.get(\"stored_centrally\") is False")" = True ]'
 check "remote search scoped (Acme viewer cannot query SG-DC1)" \
   '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/local-logs/query -H "$V" -H content-type:application/json -d "{}")" = 404 ]'
+# per-site local-log retention managed centrally (collector reports effective values in its heartbeat)
+RET=$(curl -s "$BASE/api/sites/2/local-log-retention" -H "$A")
+check "collector-sg reports its local-log retention ($(echo "$RET" | json '[(r["retention_days"], r["max_rows"], r["source"]) for r in d["reported"]]'))" \
+  '[ "$(echo "$RET" | json "all(r[\"retention_days\"] and r[\"max_rows\"] for r in d[\"reported\"]) and len(d[\"reported\"]) > 0")" = True ]'
+put_ret() { curl -s -o /dev/null -w '%{http_code}' -X PUT "$BASE/api/sites/2/local-log-retention" -H "$1" \
+  -H 'content-type: application/json' -d "$2"; }
+OLD_RET=$(echo "$RET" | json 'json.dumps({"local_log_retention_days": d["local_log_retention_days"], "local_log_max_rows": d["local_log_max_rows"]})')
+RET_NEW='{"local_log_retention_days":14,"local_log_max_rows":100000}'; RET_BAD='{"local_log_retention_days":0}'; RET_V='{"local_log_retention_days":3}'
+check "admin sets local-log retention (14 d / 100000 rows)" '[ "$(put_ret "$A" "$RET_NEW")" = 200 ]'
+check "retention out of range rejected" '[ "$(put_ret "$A" "$RET_BAD")" = 422 ]'
+check "viewer cannot change retention" '[ "$(put_ret "$V" "$RET_V")" = 403 ]'
+check "viewer cannot read other tenant retention" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/sites/2/local-log-retention -H "$V")" = 404 ]'
+check "retention restored" '[ "$(put_ret "$A" "$OLD_RET")" = 200 ]'
 
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'

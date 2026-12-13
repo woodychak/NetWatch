@@ -97,11 +97,12 @@ function TenantsSites() {
       <div className="card">
         <div className="card-head"><h2>Sites</h2><button onClick={() => setEditS({ tenant_id: tenants.data?.[0]?.id, location: "", upload_logs: null })}>Add site</button></div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Site</th><th>Tenant</th><th>Effective log mode</th><th>Location</th><th>Config version</th></tr></thead>
+          <thead><tr><th>Site</th><th>Tenant</th><th>Effective log mode</th><th>Local log retention</th><th>Location</th><th>Config version</th></tr></thead>
           <tbody>{(sites.data || []).map((s) => (
             <tr key={s.id} className="click" onClick={() => setEditS(s)}>
               <td><b>{s.name}</b></td><td>{s.tenant_name}</td>
               <td><LogModeBadge upload={s.effective_upload_logs} inherited={s.upload_logs === null} /></td>
+              <td><RetentionCell s={s} /></td>
               <td>{s.location}</td><td>v{s.config_version}</td>
             </tr>
           ))}</tbody>
@@ -114,6 +115,36 @@ function TenantsSites() {
       </div>
       {editT && <TenantForm t={editT} onClose={() => setEditT(null)} onSaved={() => { setEditT(null); reload(); }} />}
       {editS && <SiteForm s={editS} tenants={tenants.data || []} onClose={() => setEditS(null)} onSaved={() => { setEditS(null); reload(); }} />}
+    </>
+  );
+}
+
+const fmtRows = (n: number) => n.toLocaleString();
+
+/** Configured value (or "collector default") plus what each collector last reported. */
+function RetentionCell({ s }: { s: Site }) {
+  const configured = s.local_log_retention_days == null && s.local_log_max_rows == null
+    ? <span className="muted">Collector default</span>
+    : <>{s.local_log_retention_days != null ? `${s.local_log_retention_days} d` : "default d"} · {s.local_log_max_rows != null ? `${fmtRows(s.local_log_max_rows)} rows` : "default rows"}</>;
+  return (
+    <div>
+      <div>{configured}</div>
+      <ReportedRetention reported={s.local_log_retention_reported} />
+    </div>
+  );
+}
+
+function ReportedRetention({ reported }: { reported: Site["local_log_retention_reported"] }) {
+  if (!reported?.length) return <div className="muted small">no collector</div>;
+  return (
+    <>
+      {reported.map((r) => (
+        <div key={r.agent_id} className="muted small" title={`Last heartbeat ${r.last_heartbeat ?? "never"} · collector ${r.version || "?"}`}>
+          {r.agent_name}: {r.retention_days != null && r.max_rows != null
+            ? `${r.retention_days} d · ${fmtRows(r.max_rows)} rows (${r.source === "central" ? "from central" : "collector default"})`
+            : "not reported (collector < 0.3.0)"}
+        </div>
+      ))}
     </>
   );
 }
@@ -176,12 +207,17 @@ function TenantForm({ t, onClose, onSaved }: { t: Partial<Tenant>; onClose: () =
 
 function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants: Tenant[]; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({ tenant_id: s.tenant_id ?? tenants[0]?.id, name: s.name || "", location: s.location || "", upload_logs: s.upload_logs ?? null });
+  // empty = use the collector's default (LOCAL_LOG_RETENTION_DAYS / LOCAL_LOG_MAX_ROWS)
+  const [ret, setRet] = useState({ days: s.local_log_retention_days?.toString() ?? "", rows: s.local_log_max_rows?.toString() ?? "" });
+  const num = (v: string) => (v.trim() === "" ? null : Number(v));
   const [error, setError] = useState<unknown>(null);
   const tenant = tenants.find((t) => t.id === Number(f.tenant_id));
   const effective = f.upload_logs ?? !!tenant?.upload_logs;
   const save = async () => {
     try {
-      await api(s.id ? `/api/sites/${s.id}` : "/api/sites", { method: s.id ? "PUT" : "POST", body: { ...f, tenant_id: Number(f.tenant_id) } });
+      await api(s.id ? `/api/sites/${s.id}` : "/api/sites", { method: s.id ? "PUT" : "POST", body: {
+        ...f, tenant_id: Number(f.tenant_id), local_log_retention_days: num(ret.days), local_log_max_rows: num(ret.rows),
+      } });
       onSaved();
     } catch (e) { setError(e); }
   };
@@ -201,6 +237,21 @@ function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants:
           options={[[null, `Inherit tenant (${tenant?.upload_logs ? "upload" : "local-only"})`], [true, "↑ Upload logs"], [false, "⌂ Local-only"]]} />
         <div className="seg-help">Effective: <LogModeBadge upload={effective} inherited={f.upload_logs === null} /></div>
       </div>
+      <Field label="Local log retention (days)" hint="1–3650 · empty = use collector default">
+        <input type="number" min={1} max={3650} step={1} value={ret.days} placeholder="Collector default"
+          onChange={(e) => setRet({ ...ret, days: e.target.value })} />
+      </Field>
+      <Field label="Max local log rows" hint="10,000–100,000,000 · empty = use collector default">
+        <input type="number" min={10000} max={100000000} step={1000} value={ret.rows} placeholder="Collector default"
+          onChange={(e) => setRet({ ...ret, rows: e.target.value })} />
+      </Field>
+      {s.id && (
+        <div className="field full">
+          <span>Collector reports (effective, last heartbeat)</span>
+          <ReportedRetention reported={s.local_log_retention_reported || []} />
+          <div className="seg-help">Applies to logs the collector keeps locally (Local-only). Changes reach the collector within ≈15 s; the next prune (every 5 min) uses them.</div>
+        </div>
+      )}
     </FormShell>
   );
 }

@@ -38,6 +38,7 @@ h2 { font-size: 15px; margin: 0; }
 h3 { font-size: 13px; margin: 0 0 8px; color: var(--fg-2); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .muted { color: var(--fg-3); }
+.muted.small { font-size: 12px; }
 
 /* layout */
 .app { display: grid; grid-template-columns: 220px 1fr; min-height: 100%; }
