@@ -37,8 +37,10 @@ class Central:
     async def post(self, path: str, body: dict) -> httpx.Response:
         return await self.client.post(path, json=body)
 
-    async def get(self, path: str) -> httpx.Response:
-        return await self.client.get(path)
+    async def get(self, path: str, params: dict | None = None, timeout: float | None = None) -> httpx.Response:
+        if timeout is None:
+            return await self.client.get(path, params=params)
+        return await self.client.get(path, params=params, timeout=timeout)
 
 
 class Forwarder:

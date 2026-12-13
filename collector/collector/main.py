@@ -12,6 +12,7 @@ from .enroll import Identity, enroll
 from .forwarder import Central, Forwarder
 from .local_store import LocalLogStore
 from .logmode import LogRouter
+from .remote_query import RemoteQueryWorker
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -76,7 +77,9 @@ async def main() -> None:
         pollers.apply_config(cached)
 
     tasks += [asyncio.create_task(fwd.upload_loop()), asyncio.create_task(fwd.heartbeat_loop()),
-              asyncio.create_task(pollers.run())]
+              asyncio.create_task(pollers.run()),
+              # on-demand searches of the local store from the central UI (long-poll, outbound only)
+              asyncio.create_task(RemoteQueryWorker(central, store, stats).loop())]
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
