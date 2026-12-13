@@ -11,7 +11,7 @@ import os
 import re
 import sys
 
-from .local_store import LocalLogStore
+from .local_store import LocalLogStore, resolve_retention
 
 SEV = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
 
@@ -40,12 +40,18 @@ def main(argv: list[str] | None = None) -> int:
     if not os.path.exists(a.db):
         print(f"no local log store at {a.db} (this collector has not stored logs locally yet)", file=sys.stderr)
         return 1
-    store = LocalLogStore(a.db, int(os.environ.get("LOCAL_LOG_RETENTION_DAYS", 30)),
-                          int(os.environ.get("LOCAL_LOG_MAX_ROWS", 2_000_000)))
+    try:  # retention set in central, as cached by the running collector
+        with open(os.path.join(os.path.dirname(a.db), "config.json")) as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        cached = None
+    days, rows, source = resolve_retention(cached, int(os.environ.get("LOCAL_LOG_RETENTION_DAYS", 30)),
+                                           int(os.environ.get("LOCAL_LOG_MAX_ROWS", 2_000_000)))
+    store = LocalLogStore(a.db, days, rows)
     try:
         if a.cmd == "stats":
             print(f"rows: {store.count()}\noldest: {store.oldest() or '-'}\n"
-                  f"retention: {store.retention_days} days / {store.max_rows} rows\nfile: {a.db}")
+                  f"retention: {store.retention_days} days / {store.max_rows} rows ({source})\nfile: {a.db}")
             return 0
         rows = store.search(a.q, a.ip, a.since, a.limit)
         for r in reversed(rows):

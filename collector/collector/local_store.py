@@ -131,6 +131,13 @@ class LocalLogStore:
         return {"rows": [dict(zip(cols, r)) for r in rows], "total": min(total, total_cap),
                 "total_capped": total > total_cap, "truncated": total > len(rows)}
 
+    def set_retention(self, retention_days: int, max_rows: int) -> bool:
+        """Change retention live (no restart). The next prune uses the new values. Returns True if changed."""
+        with self._lock:
+            changed = (retention_days, max_rows) != (self.retention_days, self.max_rows)
+            self.retention_days, self.max_rows = retention_days, max_rows
+        return changed
+
     def count(self) -> int:
         return self._count
 
@@ -143,3 +150,40 @@ class LocalLogStore:
 
     def close(self) -> None:
         self._db.close()
+
+
+RETENTION_DAYS_RANGE = (1, 3650)
+MAX_ROWS_RANGE = (10_000, 100_000_000)
+
+
+def resolve_retention(cfg: dict | None, default_days: int, default_rows: int) -> tuple[int, int, str]:
+    """Effective (days, max_rows, source) from the central config's ``local_log_retention``.
+
+    null / missing (older central) / out-of-range values fall back to the collector's env defaults
+    (LOCAL_LOG_RETENTION_DAYS / LOCAL_LOG_MAX_ROWS). source = "central" if any value came from central."""
+    section = (cfg or {}).get("local_log_retention") or {}
+    days, rows, source = default_days, default_rows, "default"
+
+    def pick(key, lo_hi):
+        v = section.get(key)
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, int) or not lo_hi[0] <= v <= lo_hi[1]:
+            log.warning("ignoring invalid local_log_retention.%s=%r from central; using collector default", key, v)
+            return None
+        return v
+
+    if (d := pick("days", RETENTION_DAYS_RANGE)) is not None:
+        days, source = d, "central"
+    if (r := pick("max_rows", MAX_ROWS_RANGE)) is not None:
+        rows, source = r, "central"
+    return days, rows, source
+
+
+def apply_retention(store: "LocalLogStore", cfg: dict | None, default_days: int, default_rows: int, stats) -> None:
+    days, rows, source = resolve_retention(cfg, default_days, default_rows)
+    if store.set_retention(days, rows):
+        log.warning("local log retention: %d days / %d rows (%s)", days, rows,
+                    "set centrally" if source == "central" else "collector default")
+    stats["local_log_retention_days"], stats["local_log_max_rows"] = days, rows
+    stats["local_log_retention_source"] = source

@@ -10,7 +10,7 @@ from .buffer import Buffer
 from .config import VERSION, Config
 from .enroll import Identity, enroll
 from .forwarder import Central, Forwarder
-from .local_store import LocalLogStore
+from .local_store import LocalLogStore, apply_retention
 from .logmode import LogRouter
 from .remote_query import RemoteQueryWorker
 
@@ -32,6 +32,12 @@ async def main() -> None:
                           cfg.local_log_max_rows)
     router = LogRouter(buffer, store, stats)
     cached = Forwarder.read_cached_config(cfg)
+
+    def retention(c: dict | None) -> None:
+        # per-site retention set in central (null / older central -> env defaults); applied live
+        apply_retention(store, c, cfg.local_log_retention_days, cfg.local_log_max_rows, stats)
+
+    retention(cached)
     if cached:
         router.apply_config(cached)  # log mode known before the first syslog message is routed
     log.info("log mode %s; local log store has %d rows", router.mode, store.count())
@@ -57,6 +63,7 @@ async def main() -> None:
     pollers = Pollers(buffer, stats)
 
     def on_config(c: dict) -> None:
+        retention(c)
         router.apply_config(c)
         pollers.apply_config(c)
 
