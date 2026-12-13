@@ -206,3 +206,35 @@ class CollectorAlertIn(BaseModel):
 
 class CollectorAlertsIn(BaseModel):
     alerts: list[CollectorAlertIn] = Field(default_factory=list, max_length=1000)
+
+
+class LocalLogQueryIn(BaseModel):
+    """Search of a local-only site's collector store (UI -> central -> collector). Nothing is stored."""
+    q: str = Field("", max_length=200)
+    ip: str = Field("", max_length=64)                # exact, prefix* or CIDR
+    since_minutes: int | None = Field(None, ge=1, le=60 * 24 * 400)
+    start: datetime | None = Field(None, alias="from")
+    end: datetime | None = Field(None, alias="to")
+    max_severity: int | None = Field(None, ge=0, le=7)
+    limit: int = Field(200, ge=1, le=500)
+
+    model_config = {"populate_by_name": True}
+
+
+class LocalLogRowIn(BaseModel):
+    ts: str = Field("", max_length=64)
+    source_ip: str = Field("", max_length=64)
+    hostname: str | None = Field("", max_length=255)
+    app_name: str | None = Field("", max_length=128)
+    severity: int | None = Field(None, ge=0, le=7)
+    message: str | None = Field("", max_length=16384)
+
+
+class LocalLogResultIn(BaseModel):
+    rows: list[LocalLogRowIn] = Field(default_factory=list, max_length=500)
+    total: int = 0                  # matching rows (counted up to total_cap)
+    total_capped: bool = False      # True: more than `total` rows match
+    truncated: bool = False         # True: more rows matched than were returned
+    store_rows: int | None = None   # rows in the collector's local store
+    oldest: str | None = None       # oldest row kept (retention)
+    error: str = Field("", max_length=500)

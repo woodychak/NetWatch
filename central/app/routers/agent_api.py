@@ -16,7 +16,7 @@ from ..crypto import decrypt
 from ..db import get_db
 from ..models import Agent, AlertRule, Device, EnrollmentToken, Site, Tenant, UrlMonitor, utcnow
 from ..realtime import hub
-from ..schemas import CollectorAlertsIn, EnrollIn, HeartbeatIn, IngestIn
+from ..schemas import CollectorAlertsIn, EnrollIn, HeartbeatIn, IngestIn, LocalLogResultIn
 
 log = logging.getLogger("netwatch.agent_api")
 router = APIRouter(prefix="/agent/v1", tags=["agent"])
@@ -163,3 +163,27 @@ async def collector_alerts(body: CollectorAlertsIn, agent: Agent = Depends(curre
     result = await engine.on_collector_alerts(db, site, agent, body.alerts)
     await db.commit()
     return result
+
+
+@router.get("/log-queries")
+async def log_queries(wait: float = 25, agent: Agent = Depends(current_agent), db: AsyncSession = Depends(get_db)):
+    """Long-poll for on-demand searches of this collector's local log store (local-only sites).
+
+    Holds the request up to `wait` seconds (max 30) and returns as soon as a query is pending.
+    """
+    from ..remote_logs import broker
+
+    agent_id, site_id = agent.id, agent.site_id
+    await db.rollback()  # release the DB connection while we wait
+    queries = await broker.wait_for_agent(site_id, agent_id, max(0.0, min(wait, 30.0)))
+    return {"queries": queries}
+
+
+@router.post("/log-queries/{query_id}/result")
+async def log_query_result(query_id: str, body: LocalLogResultIn, agent: Agent = Depends(current_agent)):
+    """Rows found on the collector. Held in memory only until the waiting UI request returns them."""
+    from ..remote_logs import broker
+
+    if not broker.submit(query_id, agent.id, body.model_dump()):
+        raise HTTPException(410, "Query expired or unknown")
+    return {"ok": True}

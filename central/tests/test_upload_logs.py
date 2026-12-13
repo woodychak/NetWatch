@@ -70,7 +70,7 @@ class Env:
 
         from app.main import create_app
 
-        app = create_app()
+        app = self.app = create_app()
 
         async def _agent():
             async with dbmod.SessionLocal() as s:

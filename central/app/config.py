@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     dev_enroll_tokens: str = ""
 
     agent_offline_seconds: int = 60
+    # how long a UI search of a local-only collector's logs waits for the collector to answer
+    local_log_query_timeout: float = 15
     # consecutive failed polls before a device is declared down (avoids alerting on one lost packet)
     device_down_after_failures: int = 2
     device_stale_seconds: int = 120
