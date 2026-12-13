@@ -114,3 +114,9 @@
   - UI：`POST /api/sites/{id}/local-logs/query`（q、source IP、since／from／to、max_severity、limit ≤ 500）；查詢及結果只存於中央記憶體（TTL 60 秒），回應後即丟棄。
   - 權限：admin 可查任何 site；客戶 viewer 只可查自己 tenant 的 site。每次查詢寫審計記錄（誰、site、篩選條件、行數），**不記錄 log 內容**。
   - Collector 離線、版本過舊或逾時（預設 15 秒）時，UI 顯示清楚訊息；不需資料庫 migration。
+- **中央管理 collector 本地 log 保留期（2026-12 追加）**：
+  - 每個 Site 新增可為 null 的 `local_log_retention_days`（1–3650）及 `local_log_max_rows`（10,000–100,000,000）；null = 使用 collector 預設（`LOCAL_LOG_RETENTION_DAYS`／`LOCAL_LOG_MAX_ROWS`）。DB migration 必須可安全套用於現有生產 Postgres（只加 nullable 欄位，不丟資料）。
+  - API：只限 admin 修改；viewer 只可讀自己 tenant 的 site。每次修改寫審計記錄（舊值／新值）。
+  - UI：*Settings → Sites* 加 **Local log retention (days)**、**Max local log rows**（留空 = collector 預設），並顯示 collector 最近回報的實際生效值。
+  - 經現有 config pull 下發；collector 即時套用（不需重啟），下一次清理即用新值；中央送 null 則回落到 env 預設。Collector 在 heartbeat 回報實際生效值。
+  - 相容：舊 collector 忽略新欄位；新 collector（0.3.0）配舊中央時使用 env 預設。

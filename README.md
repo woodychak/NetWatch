@@ -56,10 +56,12 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 ```
 舊版 collector 仍正常運作（狀態、告警、本地存 log），只是不能被中央查詢 —— UI 約 15 秒後顯示「did not answer… older than remote log search」。不需資料庫 migration。
 
+**本地 log 保留期（collector 0.3.0）**：中央升級時自動加兩個 nullable 欄位（log：`schema migration: added column sites.local_log_retention_days` 及 `sites.local_log_max_rows`，只第一次）；既有 site 為 NULL = 沿用 collector 預設，行為不變。客戶端 collector 同樣 `docker compose pull && docker compose up -d`；未升級的 collector 照常運作，只是忽略中央設定（UI 顯示 *not reported (collector < 0.3.0)*）。
+
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 36 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、Mailpit…）
+./scripts/smoke.sh   # 42 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -163,7 +165,7 @@ docker compose exec collector-sg python -m collector.locallogs search "PSU failu
 docker compose exec collector-sg python -m collector.locallogs search --ip 10.89.0.21 --since 1h --limit 20
 ```
 
-本地 log 存於 collector volume 的 `/data/local_logs.db`；保留期 `LOCAL_LOG_RETENTION_DAYS`（預設 30 日）及上限 `LOCAL_LOG_MAX_ROWS`（預設 200 萬行），可在 `docker-compose.yml` 調整。確認中央沒有收到：
+本地 log 存於 collector volume 的 `/data/local_logs.db`。**保留期可在中央按 site 設定**：*Settings → Sites* → 編輯 site → **Local log retention (days)**（1–3650）及 **Max local log rows**（10,000–100,000,000），留空 = collector 預設（`LOCAL_LOG_RETENTION_DAYS` 預設 30 日、`LOCAL_LOG_MAX_ROWS` 預設 200 萬行，於 collector 的 `docker-compose.yml` 設定）。Collector 約 15 秒內即時套用（毋須重啟，`docker compose logs collector-sg | grep "local log retention"`），下一次清理（每 5 分鐘）即按新值刪除；Sites 表顯示每部 collector 最近 heartbeat 回報的實際生效值（舊於 0.3.0 的 collector 顯示 *not reported*）。只限 admin 修改，每次修改有審計記錄（舊值／新值）。API：`GET|PUT /api/sites/{id}/local-log-retention`。確認中央沒有收到：
 
 ```bash
 docker compose exec clickhouse clickhouse-client -u netwatch --password netwatch-dev -d netwatch \

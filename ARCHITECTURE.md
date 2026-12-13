@@ -143,12 +143,19 @@ SNMP / Redfish / URL 檢查 / heartbeat ──► 兩種模式都照常上傳中
   - 篩選：關鍵字（多字 AND、不分大小寫）、IP（exact／prefix*／CIDR）、時間（since 或 from/to，以 collector 接收時間計）、max_severity、limit ≤ 500；回傳 `total`（最多數到 10,000）、`truncated`。只回傳 ts、source_ip、hostname、app_name、severity、message（不含 raw）。
   - 權限：`ensure_tenant`（admin 全部；viewer 只限自己 tenant）。審計 `logs.local_query`：使用者、site、篩選、outcome、row_count、回覆的 agent —— 不含 log 內容。
   - 相容性：舊版 collector 不會 long-poll → UI 逾時並提示升級 collector；新 collector 遇舊中央（404）每 5 分鐘重試。無 schema 變更。
+- **本地 log 保留期（中央按 site 管理）**：
+  - `sites.local_log_retention_days INTEGER NULL`（1–3650）、`sites.local_log_max_rows BIGINT NULL`（10,000–100,000,000）；NULL = collector env 預設。
+  - API：`GET /api/sites/{id}/local-log-retention`（admin 全部；viewer 只限自己 tenant）、`PUT` 同路徑（只限 admin；省略欄位 = 不變，null = 回復預設）；亦可經 `PUT /api/sites/{id}`（Settings 表單）。`/api/sites` 回傳設定值及 `local_log_retention_reported`。審計：`site.local_log_retention`／`site.update` 記錄 `{"old":…, "new":…}`。
+  - 下發：`GET /agent/v1/config` 的 `local_log_retention: {days, max_rows}`；變更會 bump `config_version`，collector 於下一次 heartbeat（≈15 秒）拉取。
+  - Collector（`local_store.resolve_retention`／`apply_retention`）：中央值（範圍外的值忽略）優先，否則 env 預設；`LocalLogStore.set_retention()` 即時更改，下一次清理（每 5 分鐘，或寫入超出上限 5% 時）使用新值。Heartbeat stats 回報 `local_log_retention_days`、`local_log_max_rows`、`local_log_retention_source`（`central`／`default`）。舊 collector 忽略該 key；舊中央沒有該 key → env 預設。
 - **Schema migration**（`central/app/migrate.py`，每次啟動於 `create_all` 之後執行）：只做加欄位，全部 idempotent：
   ```sql
   ALTER TABLE tenants ADD COLUMN IF NOT EXISTS upload_logs BOOLEAN NOT NULL DEFAULT TRUE;  -- 既有 tenant 回填 true
   ALTER TABLE tenants ALTER COLUMN upload_logs SET DEFAULT FALSE;                          -- 之後新增的預設 false
   ALTER TABLE sites ADD COLUMN IF NOT EXISTS upload_logs BOOLEAN;                          -- null = 繼承
   ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS origin VARCHAR(16) NOT NULL DEFAULT 'central';
+  ALTER TABLE sites ADD COLUMN IF NOT EXISTS local_log_retention_days INTEGER;             -- null = collector 預設
+  ALTER TABLE sites ADD COLUMN IF NOT EXISTS local_log_max_rows BIGINT;
   ```
   既有 tenant 回填 **true**：升級後行為與升級前完全相同（log 繼續上傳），不會無聲地停止客戶的 log 收集；要轉為 local-only 需由 admin 明確切換（有審計記錄）。全新安裝時 `create_all` 已建立欄位（預設 false），`ADD COLUMN IF NOT EXISTS` 不會再回填。
 
