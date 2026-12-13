@@ -109,3 +109,8 @@
 - **Remote config**：下發給 collector 的設定包含生效後的 `upload_logs` 及該 Site 啟用中的關鍵字告警規則；變更 Tenant／Site 模式或關鍵字規則會即時推送（下一次 heartbeat）。
 - **UI**：Tenant 表單設開關（Local-only／Upload logs）；Site 表單設選擇（Inherit tenant／Upload logs／Local-only）；Sites 及 Collectors 畫面清楚顯示實際生效模式。
 - **升級**：既有部署（OCI 上的 Postgres 已有資料）必須可用 `git pull && docker compose up -d --build` 無縫升級，不可刪 pgdata；啟動時執行 idempotent schema migration。升級時**既有 Tenant 回填 `upload_logs = true`**，保持原有行為；之後新增的 Tenant 預設 `false`。
+- **中央即時查詢 Local-only log（2026-12 追加）**：Woody 需要在中央 Web UI（netwatch.zenit.hk）查看／搜尋 Local-only site 的 log，但原始 log 仍**不可儲存於中央**（不寫 ClickHouse、不在 Postgres 存 log 內容）。
+  - Collector 只作外連（mTLS），中央不能主動連 collector：collector 以 long-poll（`GET /agent/v1/log-queries`，約 25 秒）領取查詢，在本地 SQLite 執行，再以 `POST /agent/v1/log-queries/{id}/result` 回傳結果。
+  - UI：`POST /api/sites/{id}/local-logs/query`（q、source IP、since／from／to、max_severity、limit ≤ 500）；查詢及結果只存於中央記憶體（TTL 60 秒），回應後即丟棄。
+  - 權限：admin 可查任何 site；客戶 viewer 只可查自己 tenant 的 site。每次查詢寫審計記錄（誰、site、篩選條件、行數），**不記錄 log 內容**。
+  - Collector 離線、版本過舊或逾時（預設 15 秒）時，UI 顯示清楚訊息；不需資料庫 migration。

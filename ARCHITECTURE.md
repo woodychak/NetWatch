@@ -126,9 +126,23 @@ SNMP / Redfish / URL 檢查 / heartbeat ──► 兩種模式都照常上傳中
   - `LocalAlerter`：與中央相同語意（不分大小寫子字串、可設最高嚴重性、每條規則＋來源 IP 的 cooldown；同一批多次命中合併為一個事件並記 `match_count`）。事件只含 `event_id`、`rule_id`、`ts`、`source_ip`、`hostname`、`app_name`、`severity`、`match_count`。
   - 告警事件經同一個持久緩衝送 `POST /agent/v1/alerts`（mTLS），中央離線時不會遺失。
   - `python -m collector.locallogs search|stats`：在 collector 上搜尋本地 log。
+  - **中央即時查詢**（見下方「Remote search」）。
 - **中央**：
   - `/agent/v1/alerts`：只接受上述欄位（schema 無 message 欄位）；檢查規則屬於該 site 的 tenant 且啟用；以 `agent_id:event_id` 去重（at-least-once 重傳）；建立 `origin=collector` 告警並沿用 tenant／site／rule 收件人發 email。Email 註明 log 原文留在客戶端。
   - **縱深防禦**：`/agent/v1/ingest` 對 local-only site 丟棄 `logs`（不寫 ClickHouse、不推送 WebSocket、不作中央關鍵字比對），metrics／URL 檢查照常處理，回傳 `logs_dropped` 及說明；collector 收到後把該批 log 存回本地並重新拉取設定。
+- **Remote search（中央 UI 即時查詢 collector 本地 log，不存中央）**：
+  ```
+  UI ──POST /api/sites/{id}/local-logs/query──► central（記憶體 broker，TTL 60 s）
+                                                   ▲  │ 交出查詢
+           collector RemoteQueryWorker ──GET /agent/v1/log-queries（long-poll 25 s，mTLS）
+                     │ LocalLogStore.query()（SQLite，本地）
+                     └──POST /agent/v1/log-queries/{id}/result──► broker 喚醒 UI 請求 → 回應 → 丟棄
+  ```
+  - `central/app/remote_logs.py`：單一 uvicorn process 內的 in-memory broker；查詢發給建立時 **online** 的該 site 所有 agent，全部回覆或逾時（`NETWATCH_LOCAL_LOG_QUERY_TIMEOUT`，預設 15 秒）即回應 UI，部分回覆亦會顯示。結果從不寫入 ClickHouse／Postgres。
+  - Long-poll 期間釋放 DB 連線；nginx `/agent/v1/log-queries` 設 `proxy_read_timeout 75s`，`/api/` 設 90 秒。
+  - 篩選：關鍵字（多字 AND、不分大小寫）、IP（exact／prefix*／CIDR）、時間（since 或 from/to，以 collector 接收時間計）、max_severity、limit ≤ 500；回傳 `total`（最多數到 10,000）、`truncated`。只回傳 ts、source_ip、hostname、app_name、severity、message（不含 raw）。
+  - 權限：`ensure_tenant`（admin 全部；viewer 只限自己 tenant）。審計 `logs.local_query`：使用者、site、篩選、outcome、row_count、回覆的 agent —— 不含 log 內容。
+  - 相容性：舊版 collector 不會 long-poll → UI 逾時並提示升級 collector；新 collector 遇舊中央（404）每 5 分鐘重試。無 schema 變更。
 - **Schema migration**（`central/app/migrate.py`，每次啟動於 `create_all` 之後執行）：只做加欄位，全部 idempotent：
   ```sql
   ALTER TABLE tenants ADD COLUMN IF NOT EXISTS upload_logs BOOLEAN NOT NULL DEFAULT TRUE;  -- 既有 tenant 回填 true
@@ -250,6 +264,6 @@ NetWatch/
 ## 8. MVP 刻意不做（日後階段）
 
 - SNMP traps、IPMI 後備、FortiGate REST API、Teams webhook（資料模型已預留 channel 欄位）。
-- Local-only site 的 log 只可在 collector 上用 CLI 搜尋；未做 collector 本地 web UI／由中央代理查詢。
+- Local-only site 的 log 可由中央 UI 即時查詢（每次最多 500 行、需 collector 在線）；未做 collector 本地 web UI、未做查詢結果分頁／直方圖。Remote search broker 在記憶體內，需單一 central-api process（現時設定如此）。
 - 高可用、多後端實例（WebSocket 需改 Redis pub/sub；`/agent/v1/alerts` 去重目前在記憶體）、Alembic migration（MVP 用 `create_all` ＋ `migrate.py` 的加欄位 migration）。
 - 生產環境 secrets 管理（MVP 用 `.env` 開發預設值）、SSO。

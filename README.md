@@ -50,10 +50,16 @@ git pull && docker compose up -d --build     # 不要加 -v，pgdata／chdata �
 
 中央啟動時自動執行 idempotent schema migration（`central/app/migrate.py`，只加欄位、可重覆執行），log 會顯示 `schema migration: added column ...`（只在第一次）。**既有 Tenant 升級後 `upload_logs = true`**（與升級前行為相同，log 繼續上傳）；Site 為「繼承 tenant」。之後新增的 Tenant 預設 **Local-only**。要把某客戶改為 log 只留本地，到 *Settings → Tenants & sites* 切換（見 §5「Log 模式」）。
 
+**Local-only 即時查詢（collector 0.2.0）**：中央及 collector 都要升級。中央按上面重建（nginx 設定隨 `web` image 更新）；客戶端 collector 用 GHCR image（`ghcr.io/woodychak/netwatch-collector:latest`，push 到 master 時由 GitHub Actions 重建）：
+```bash
+docker compose pull && docker compose up -d      # 在客戶端 collector 主機；/data volume 保留，local_logs.db 不變
+```
+舊版 collector 仍正常運作（狀態、告警、本地存 log），只是不能被中央查詢 —— UI 約 15 秒後顯示「did not answer… older than remote log search」。不需資料庫 migration。
+
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 34 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Mailpit…）
+./scripts/smoke.sh   # 36 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -65,7 +71,7 @@ make test            # 單元測試（central、collector 在容器內跑 pytest
 |------|-------|------|----------|
 | Zen IT 管理員 (admin) | `admin@netwatch.example.com` | `Admin123!` | 所有 tenant；可管理設備、URL、告警、SMTP、用戶、agent |
 | 客戶唯讀 (viewer) | `viewer@acme.example.com` | `Viewer123!` | 只限 **Acme Corp**（HK-DC1） |
-| 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1；Local-only，所以 *Logs* 頁沒有 log，只有狀態及告警） |
+| 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1；Local-only：*Logs* 頁可即時查詢 collector，中央不儲存 log） |
 
 登入頁亦有一鍵登入按鈕。所有帳戶及告警收件人只用 `example.com` 保留網域。
 
@@ -141,6 +147,16 @@ echo "<13>hello via netcat" | nc -u -w1 127.0.0.1 5514                     # 或
 
 ### 4.5 Local-only site 的 log（只在 collector 上）
 
+**在中央 UI 即時查詢（不存中央）**：*Logs* 頁 → Site 選 **Globex Ltd / SG-DC1 (local-only)** → 自動勾選 **Search on collector (Local-only)** → 輸入關鍵字／IP（exact、prefix*、CIDR）／時間範圍／嚴重性 → **Search**。中央經 mTLS long-poll 叫 collector 在本地搜尋，結果（最多 500 行，最新優先）只顯示在畫面，標示 **Live from collector — not stored centrally**；**Export CSV** 在瀏覽器內產生，不經伺服器。Collector 離線／版本過舊時約 15 秒後顯示清楚訊息。每次查詢寫審計記錄（誰、site、篩選、行數；不含 log 內容）。客戶 viewer 只可查自己 tenant 的 site。
+
+API：
+```bash
+curl -s -X POST localhost:8080/api/sites/2/local-logs/query -H "Authorization: Bearer $TOKEN" \
+  -H 'content-type: application/json' -d '{"q":"PSU failure","ip":"10.89.0.0/24","since_minutes":1440,"max_severity":3,"limit":100}'
+```
+
+**在 collector 上用 CLI**：
+
 ```bash
 docker compose exec collector-sg python -m collector.locallogs stats                  # 行數、最舊一筆、保留設定
 docker compose exec collector-sg python -m collector.locallogs search "PSU failure"   # 關鍵字（多字 AND）
@@ -210,4 +226,4 @@ cd web && npm install && npm run dev    # http://127.0.0.1:5173 ，API 代理到
 
 ## 8. 已知限制（MVP）
 
-見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 目前只可在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。
+見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 可在 *Logs* 頁即時查詢 collector（每次最多 500 行，collector 需在線）或在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。
