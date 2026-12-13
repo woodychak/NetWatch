@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, serialize
 from ..db import get_db
-from ..models import Site, Tenant, User
-from ..schemas import SiteIn, TenantIn
+from ..models import Agent, Site, Tenant, User
+from ..schemas import LocalLogRetentionIn, SiteIn, TenantIn
 from ..security import current_user, ensure_tenant, require_admin, tenant_scope
 
 router = APIRouter(prefix="/api", tags=["tenants"])
@@ -74,7 +74,36 @@ async def list_sites(tenant_id: int | None = None, user: User = Depends(current_
         q = q.where(Site.tenant_id == scope)
     if tenant_id:
         q = q.where(Site.tenant_id == tenant_id)
-    return [serialize.site(s, t) for s, t in (await db.execute(q)).all()]
+    rows = (await db.execute(q)).all()
+    agents: dict[int, list[Agent]] = {}
+    if rows:
+        for a in (await db.execute(select(Agent).where(Agent.site_id.in_([s.id for s, _ in rows]))
+                  .order_by(Agent.name))).scalars():
+            agents.setdefault(a.site_id, []).append(a)
+    return [serialize.site(s, t, agents.get(s.id)) for s, t in rows]
+
+
+async def _site_agents(db: AsyncSession, site_id: int) -> list[Agent]:
+    return list((await db.execute(select(Agent).where(Agent.site_id == site_id).order_by(Agent.name))).scalars())
+
+
+RETENTION_FIELDS = ("local_log_retention_days", "local_log_max_rows")
+
+
+def _apply_retention(s: Site, body, fields_set: set[str]) -> dict:
+    """Apply local-log retention fields present in the request (omitted = keep, null = collector default).
+    Returns {field: {"old": .., "new": ..}} for the values that changed and pushes them to the collector."""
+    changes = {}
+    for f in RETENTION_FIELDS:
+        if f not in fields_set:
+            continue
+        old, new = getattr(s, f), getattr(body, f)
+        if old != new:
+            setattr(s, f, new)
+            changes[f] = {"old": old, "new": new}
+    if changes:
+        s.config_version += 1  # delivered to the collector with its next config pull (≈15 s)
+    return changes
 
 
 @router.post("/sites", status_code=201)
@@ -90,7 +119,7 @@ async def create_site(body: SiteIn, request: Request, user: User = Depends(requi
         raise HTTPException(409, "Site name already exists for this tenant")
     await audit.record(db, "site.create", user=user, target_type="site", target_id=s.id,
                        detail=body.model_dump(), request=request)
-    return serialize.site(s, tenant)
+    return serialize.site(s, tenant, [])
 
 
 @router.put("/sites/{site_id}")
@@ -106,13 +135,16 @@ async def update_site(site_id: int, body: SiteIn, request: Request, user: User =
         body.upload_logs = s.upload_logs
     old_mode = s.upload_logs
     s.name, s.location, s.upload_logs = body.name, body.location, body.upload_logs
-    detail = body.model_dump()
+    changes = _apply_retention(s, body, body.model_fields_set)  # bumps config_version itself
+    detail = {k: v for k, v in body.model_dump().items() if k not in RETENTION_FIELDS}
     if old_mode != body.upload_logs:
         s.config_version += 1  # push the new log mode to the collector
         detail["upload_logs_from"] = old_mode
+    if changes:
+        detail["local_log_retention"] = changes
     await audit.record(db, "site.update", user=user, target_type="site", target_id=s.id, detail=detail,
                        request=request)
-    return serialize.site(s, tenant)
+    return serialize.site(s, tenant, await _site_agents(db, s.id))
 
 
 @router.delete("/sites/{site_id}", status_code=204)
@@ -132,3 +164,33 @@ async def get_site_checked(db: AsyncSession, user: User, site_id: int) -> Site:
         raise HTTPException(404, "Site not found")
     ensure_tenant(user, s.tenant_id)
     return s
+
+
+@router.get("/sites/{site_id}/local-log-retention")
+async def get_local_log_retention(site_id: int, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    """Configured local-log retention (null = collector default) and what each collector last reported.
+    Viewers may read their own tenant's sites only."""
+    s = await get_site_checked(db, user, site_id)
+    return _retention_out(s, await _site_agents(db, site_id))
+
+
+@router.put("/sites/{site_id}/local-log-retention")
+async def put_local_log_retention(site_id: int, body: LocalLogRetentionIn, request: Request,
+                                  user: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    s = await db.get(Site, site_id)
+    if not s:
+        raise HTTPException(404, "Not found")
+    changes = _apply_retention(s, body, body.model_fields_set)
+    if changes:
+        await audit.record(db, "site.local_log_retention", user=user, target_type="site", target_id=s.id,
+                           detail={"site": s.name, **changes}, request=request)
+    else:
+        await db.commit()
+    return _retention_out(s, await _site_agents(db, site_id))
+
+
+def _retention_out(s: Site, agents: list[Agent]) -> dict:
+    return {"site_id": s.id, "local_log_retention_days": s.local_log_retention_days,
+            "local_log_max_rows": s.local_log_max_rows, "config_version": s.config_version,
+            "reported": serialize.reported_retention(agents)}
+

@@ -23,6 +23,10 @@ COLUMNS: list[tuple[str, str, str, list[str]]] = [
      ["ALTER TABLE tenants ALTER COLUMN upload_logs SET DEFAULT FALSE"]),
     ("sites", "upload_logs", "BOOLEAN", []),  # NULL = inherit tenant
     ("alert_events", "origin", "VARCHAR(16) NOT NULL DEFAULT 'central'", []),
+    # collector local-log retention per site; NULL (all existing sites) = collector env default,
+    # so the upgrade changes nothing until an admin sets a value
+    ("sites", "local_log_retention_days", "INTEGER", []),
+    ("sites", "local_log_max_rows", "BIGINT", []),
 ]
 
 

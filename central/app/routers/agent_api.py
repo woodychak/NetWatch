@@ -126,6 +126,9 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
              "cooldown_seconds": r.cooldown_seconds}
             for r in keyword_rules if r.keyword
         ],
+        # retention of the collector's local log store; null = the collector's own env default.
+        # Older collectors ignore this key.
+        "local_log_retention": {"days": site.local_log_retention_days, "max_rows": site.local_log_max_rows},
         "poll_interval_seconds": 30,
         "devices": out_devices,
         "url_monitors": [

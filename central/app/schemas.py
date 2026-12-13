@@ -15,11 +15,24 @@ class TenantIn(BaseModel):
     upload_logs: bool = False  # privacy-first: raw logs stay on the collector unless enabled
 
 
+LOCAL_RETENTION_DAYS = (1, 3650)
+LOCAL_MAX_ROWS = (10_000, 100_000_000)
+
+
 class SiteIn(BaseModel):
     tenant_id: int
     name: str = Field(min_length=1, max_length=120)
     location: str = ""
     upload_logs: bool | None = None  # None = inherit tenant, True = upload, False = local-only
+    # collector local-log retention; None = collector default. Omitted on update = keep current value.
+    local_log_retention_days: int | None = Field(None, ge=LOCAL_RETENTION_DAYS[0], le=LOCAL_RETENTION_DAYS[1])
+    local_log_max_rows: int | None = Field(None, ge=LOCAL_MAX_ROWS[0], le=LOCAL_MAX_ROWS[1])
+
+
+class LocalLogRetentionIn(BaseModel):
+    """PUT /api/sites/{id}/local-log-retention. null = use the collector's default; omitted = keep."""
+    local_log_retention_days: int | None = Field(None, ge=LOCAL_RETENTION_DAYS[0], le=LOCAL_RETENTION_DAYS[1])
+    local_log_max_rows: int | None = Field(None, ge=LOCAL_MAX_ROWS[0], le=LOCAL_MAX_ROWS[1])
 
 
 class SnmpV3In(BaseModel):

@@ -7,13 +7,29 @@ def tenant(t: Tenant) -> dict:
             "created_at": t.created_at}
 
 
-def site(s: Site, t: Tenant) -> dict:
+def reported_retention(agents) -> list[dict]:
+    """Local-log retention the site's collectors last reported in their heartbeat (None = older collector)."""
+    out = []
+    for a in agents:
+        info = a.info or {}
+        out.append({"agent_id": a.id, "agent_name": a.name, "status": a.status, "version": a.version,
+                    "last_heartbeat": a.last_heartbeat,
+                    "retention_days": info.get("local_log_retention_days"),
+                    "max_rows": info.get("local_log_max_rows"),
+                    "source": info.get("local_log_retention_source")})  # "central" | "default"
+    return out
+
+
+def site(s: Site, t: Tenant, agents=None) -> dict:
     return {
         "id": s.id, "tenant_id": s.tenant_id, "tenant_name": t.name, "name": s.name,
         "location": s.location, "config_version": s.config_version, "created_at": s.created_at,
         "upload_logs": s.upload_logs,  # null = inherit
         "tenant_upload_logs": t.upload_logs,
         "effective_upload_logs": s.effective_upload_logs(t),
+        "local_log_retention_days": s.local_log_retention_days,  # null = collector default
+        "local_log_max_rows": s.local_log_max_rows,
+        "local_log_retention_reported": reported_retention(agents or []),
     }
 
 

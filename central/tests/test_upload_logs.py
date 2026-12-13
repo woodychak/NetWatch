@@ -72,9 +72,10 @@ class Env:
 
         app = self.app = create_app()
 
-        async def _agent():
-            async with dbmod.SessionLocal() as s:
-                return await s.get(Agent, self.agent_id)
+        from fastapi import Depends
+
+        async def _agent(db=Depends(dbmod.get_db)):  # same request session, like the real dependency
+            return await db.get(Agent, self.agent_id)
 
         async def _admin():
             async with dbmod.SessionLocal() as s:

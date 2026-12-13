@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -39,6 +39,9 @@ class Site(Base):
     config_version: Mapped[int] = mapped_column(Integer, default=1)
     # None = inherit tenant.upload_logs, True = force upload, False = force local-only
     upload_logs: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    # retention of the collector's local log store (local-only logs); None = collector's env default
+    local_log_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    local_log_max_rows: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     tenant: Mapped[Tenant] = relationship(back_populates="sites")
 
