@@ -56,6 +56,13 @@ LOCAL=$(docker compose exec -T collector-sg python -m collector.locallogs stats 
 check "SG-DC1 logs kept on collector ($LOCAL rows)" '[ "${LOCAL:-0}" -gt 0 ]'
 SGUP=$(curl -s "$BASE/api/devices?site_id=2" -H "$A" | json 'sum(1 for x in d if x["status"] in ("up","degraded"))')
 check "local-only site still reports device status ($SGUP/2 up)" '[ "${SGUP:-0}" -ge 1 ]'
+# live search of the SG collector's local store (long-poll over mTLS; nothing stored centrally)
+RQ=$(curl -s -X POST "$BASE/api/sites/2/local-logs/query" -H "$A" -H 'content-type: application/json' \
+  -d '{"since_minutes":1440,"limit":5}')
+check "remote search of SG-DC1 collector returns rows ($(echo "$RQ" | json 'd.get("count")'))" \
+  '[ "$(echo "$RQ" | json "d.get(\"count\",0) > 0 and d.get(\"stored_centrally\") is False")" = True ]'
+check "remote search scoped (Acme viewer cannot query SG-DC1)" \
+  '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/local-logs/query -H "$V" -H content-type:application/json -d "{}")" = 404 ]'
 
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'

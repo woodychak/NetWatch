@@ -22,6 +22,16 @@ export interface LogRow {
   ts: string; tenant_id: number; site_id: number; site_name: string | null; device_id: number | null; device_name: string | null;
   source_ip: string; hostname: string; app_name: string; severity: number; severity_name: string; message: string;
 }
+/** Rows searched live on a local-only site's collector; never stored on central. */
+export interface LocalLogRow {
+  ts: string; source_ip: string; hostname: string | null; app_name: string | null; severity: number | null; severity_name: string;
+  message: string | null; agent_name: string; device_name: string | null;
+}
+export interface LocalLogResult {
+  site_id: number; site_name: string; tenant_name: string; effective_upload_logs: boolean; stored_centrally: false;
+  items: LocalLogRow[]; count: number; total: number; total_capped: boolean; truncated: boolean; elapsed_ms: number; errors: string[];
+  agents: { id: number; name: string; status: "ok" | "timeout" | "error"; error?: string; rows?: number; store_rows?: number | null; oldest?: string | null }[];
+}
 export interface AlertEvent {
   id: number; rule_id: number | null; tenant_id: number; site_id: number | null; device_id: number | null; title: string; message: string;
   severity: string; origin: "central" | "collector"; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null; created_at: string;
