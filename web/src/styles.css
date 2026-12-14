@@ -7,7 +7,8 @@
   --good-bg: #e7f6e7; --warning-bg: #fdf3dc; --serious-bg: #fcebe3; --critical-bg: #fbe7e7; --muted-bg: #eeeeeb;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  --logo-bg: transparent;
+  /* brand areas show the (transparent) logo on a very dark background */
+  --brand-bg: #0d0d0d; --brand-fg: #f0efec; --login-band: #0d0d0d;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -19,7 +20,7 @@
     --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #e66767; --info: #3987e5;
     --good-bg: #13280f; --warning-bg: #2e2510; --serious-bg: #2f1d14; --critical-bg: #321616; --muted-bg: #262624;
     --shadow: none; color-scheme: dark;
-    --logo-bg: #f4f4f1; /* the logo's dark blue needs a light chip on dark surfaces */
+    --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page);
   }
 }
 :root[data-theme="dark"] {
@@ -30,7 +31,7 @@
   --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #e66767; --info: #3987e5;
   --good-bg: #13280f; --warning-bg: #2e2510; --serious-bg: #2f1d14; --critical-bg: #321616; --muted-bg: #262624;
   --shadow: none; color-scheme: dark;
-  --logo-bg: #f4f4f1;
+  --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page);
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -46,13 +47,16 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 /* layout */
 .app { display: grid; grid-template-columns: 220px 1fr; min-height: 100%; }
 .side { background: var(--surface); border-right: 1px solid var(--line); padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; }
-.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 16px; padding: 4px 10px 16px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; padding: 8px 10px; margin-bottom: 10px;
+  background: var(--brand-bg); color: var(--brand-fg); border-radius: 9px; }
 .brand svg { flex: none; }
 /* company logo: 322x218 source, displayed at <= half that so it stays crisp on 2x displays */
-.logo { flex: none; display: block; height: auto; object-fit: contain; background: var(--logo-bg); border-radius: 6px; padding: 2px; box-sizing: content-box; }
+.logo { flex: none; display: block; height: auto; object-fit: contain; }
 .brand .logo { width: 59px; height: 40px; }
-.login-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 0 16px; }
-.login-brand .logo { width: 88px; height: 60px; border-radius: 10px; padding: 4px; }
+/* full-bleed dark band across the top of the login card (cancels the card's 16px padding) */
+.login-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: -16px -16px 16px; padding: 20px 16px 16px;
+  background: var(--login-band); color: var(--brand-fg); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--line); }
+.login-brand .logo { width: 88px; height: 60px; }
 .login-name { font-weight: 700; font-size: 18px; letter-spacing: .01em; }
 .nav a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px; color: var(--fg-2); font-weight: 500; }
 .nav a:hover { background: var(--surface-2); color: var(--fg); }
@@ -175,7 +179,7 @@ button.small { padding: 3px 8px; font-size: 12.5px; }
 @media (max-width: 900px) {
   .app { grid-template-columns: 1fr; }
   .side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px 16px; gap: 4px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .brand { padding: 4px 8px 4px 0; }
+  .brand { padding: 4px 10px; margin: 0 8px 0 0; }
   .brand .logo { width: 47px; height: 32px; }
   .nav { display: flex; flex-wrap: wrap; gap: 2px; }
   .nav .sep { display: none; }
