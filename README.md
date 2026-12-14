@@ -58,10 +58,12 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **本地 log 保留期（collector 0.3.0）**：中央升級時自動加兩個 nullable 欄位（log：`schema migration: added column sites.local_log_retention_days` 及 `sites.local_log_max_rows`，只第一次）；既有 site 為 NULL = 沿用 collector 預設，行為不變。客戶端 collector 同樣 `docker compose pull && docker compose up -d`；未升級的 collector 照常運作，只是忽略中央設定（UI 顯示 *not reported (collector < 0.3.0)*）。
 
+**Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
+
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 42 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、Mailpit…）
+./scripts/smoke.sh   # 50 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -171,6 +173,22 @@ docker compose exec collector-sg python -m collector.locallogs search --ip 10.89
 docker compose exec clickhouse clickhouse-client -u netwatch --password netwatch-dev -d netwatch \
   -q "SELECT site_id, count() FROM logs GROUP BY site_id"     # SG-DC1 (site_id 2) 不會出現
 ```
+
+---
+
+### 4.6 Host mappings（hostname → IP，按 site）
+
+*Settings → Sites* → 編輯 site → **Host mappings**：新增／編輯／刪除 `hostname → IP`（IPv4 或 IPv6，可加備註），或按 **Paste hosts file** 貼上 Windows hosts 檔內容（`IP hostname [hostname…]  # 備註`，註解及空行會略過），選 **Merge** 或 **Replace all** → **Preview** → **Import**。每 site 最多 500 條；hostname 不可重覆。只限 admin 修改；每次修改有審計記錄（舊值／新值）。
+
+Collector 約 15 秒內即時套用（`docker compose logs collector-hk | grep "host mappings"`），只影響 collector **自己**的檢查（網站監測、SSL 到期、Redfish／SNMP 設備位址），**不改 /etc/hosts**。HTTPS 仍用原 hostname 作 SNI、驗證憑證及 Host header。中央 mapping 優先；沒有 mapping 的名稱照常經 DNS／Docker `extra_hosts`。Sites 表及編輯畫面顯示每部 collector 是否已套用目前版本（*applied vN*／*pending*／*not reported (collector < 0.4.0)*）。
+
+試試（mapping 優先於 Docker alias）：
+```bash
+# 把 api.acme.test 指向不存在的 IP → 約 30 秒後 Websites 頁 "Acme Orders API" 變 failing；刪除 mapping 後回復 up
+curl -s -X POST localhost:8080/api/sites/1/hosts -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"hostname":"api.acme.test","ip":"10.89.0.99","note":"demo"}'
+```
+API：`GET|POST /api/sites/{id}/hosts`、`PUT|DELETE /api/sites/{id}/hosts/{hid}`、`POST /api/sites/{id}/hosts/import`（`{"text": "...", "mode": "merge|replace", "dry_run": true}`）。
 
 ---
 

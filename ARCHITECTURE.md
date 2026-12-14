@@ -159,6 +159,31 @@ SNMP / Redfish / URL 檢查 / heartbeat ──► 兩種模式都照常上傳中
   ```
   既有 tenant 回填 **true**：升級後行為與升級前完全相同（log 繼續上傳），不會無聲地停止客戶的 log 收集；要轉為 local-only 需由 admin 明確切換（有審計記錄）。全新安裝時 `create_all` 已建立欄位（預設 false），`ADD COLUMN IF NOT EXISTS` 不會再回填。
 
+### 3.8 Host mappings（hostname → IP，按 site；SPEC 第 7 節）
+
+```
+Settings → Sites → Host mappings ──► /api/sites/{id}/hosts ──► site_host_mappings（Postgres）
+                                                                  │ bump host_map_version + config_version
+collector ◄── GET /agent/v1/config  "host_mappings": {version, entries:[{hostname, ip}]}
+   hostmap.HostMap（process 內） ──► URL 監測 / SSL 到期檢查 / Redfish / SNMP 設備位址
+   heartbeat stats: host_map_version, host_map_count ──► UI「applied vN」
+```
+
+- **資料模型**：新表 `site_host_mappings`（`site_id` FK cascade、`hostname` 小寫無尾點、`ip` 標準化、`note`、`created_at`／`updated_at`；`UNIQUE(site_id, hostname)`），由 `create_all` 建立（只建缺少的表）；`sites.host_map_version INTEGER NOT NULL DEFAULT 0` 經 `migrate.py` 加入。皆為加法，既有資料不變。
+- **驗證**（`central/app/hostmap.py`）：RFC 1123 hostname（每段 1–63 字元、字母數字及 `-`、總長 ≤ 253、不可是 IP、最後一段不可全數字）；IPv4／IPv6（`ipaddress`，不接受 scoped IPv6）；同一 site hostname 不重覆；每 site 最多 500 條。
+- **API**（`routers/hosts.py`）：
+  - `GET /api/sites/{id}/hosts`：`version`、`entries`、各 collector 回報（`host_map_version`、`host_map_count`、`applied`）；admin 全部，viewer 只限自己 tenant。
+  - `POST /api/sites/{id}/hosts`、`PUT|DELETE /api/sites/{id}/hosts/{hid}`：只限 admin；重覆 → 409，超過 500 → 400。
+  - `POST /api/sites/{id}/hosts/import`：`{text | entries, mode: merge|replace, dry_run}`；伺服器解析 hosts 檔（`IP host [host…] [# 備註]`，忽略註解／空行；同一 hostname 第一次出現為準，之後的列為 problem），`dry_run` 回傳 added／updated／unchanged／removed／problems 預覽。
+  - 審計：`site.hosts.create|update|delete|import`，每項變更記錄 `old`／`new`。
+- **Collector**（`collector/collector/hostmap.py`）：
+  - `HostMap.apply(config["host_mappings"])`：每次 config pull 即時替換（啟動時先用快取設定）；沒有該 key（舊中央）= 無 override。
+  - httpx：自訂 httpcore network backend（`MappedBackend`）只改 TCP **connect 目標**；TLS 由 httpcore 之後以 URL 的 hostname 作 `server_hostname` 開始，所以 **SNI、憑證 hostname 驗證、Host header 都是原 hostname**。只在有 mapping 時才換 transport，否則與以前完全相同。
+  - SSL 到期檢查：連線到 mapping 的 IP，`server_hostname` = 原 hostname。
+  - Redfish（httpx）及 SNMP（設備位址如為 hostname）同樣經 host map；未對應的名稱照常經 DNS／`/etc/hosts`／Docker `extra_hosts` 解析。**從不寫入 /etc/hosts。**
+  - Heartbeat stats：`host_map_version`、`host_map_count`。
+  - 依賴 httpx 0.28／httpcore 1.0 的內部屬性 `_pool._network_backend`（requirements 已固定版本，有測試保護）。
+
 ## 4. RBAC
 
 | 功能 | admin (Zen IT) | viewer (客戶) |

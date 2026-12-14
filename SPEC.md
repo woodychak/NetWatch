@@ -120,3 +120,14 @@
   - UI：*Settings → Sites* 加 **Local log retention (days)**、**Max local log rows**（留空 = collector 預設），並顯示 collector 最近回報的實際生效值。
   - 經現有 config pull 下發；collector 即時套用（不需重啟），下一次清理即用新值；中央送 null 則回落到 env 預設。Collector 在 heartbeat 回報實際生效值。
   - 相容：舊 collector 忽略新欄位；新 collector（0.3.0）配舊中央時使用 env 預設。
+
+## 7. 中央管理 Host mappings（hostname → IP，按 site）
+
+> 2026-12 追加：客戶內部網站／設備常用沒有 DNS 的主機名稱，collector 需要 hosts 式對應，但不可改動 collector 主機。
+
+- **中央**：每個 Site 一份 host mappings（hostname、IPv4／IPv6、可選備註）。驗證：合法 hostname（RFC 1123）、合法 IP、同一 site 不可重覆 hostname（不分大小寫）、每 site 最多 500 條。對現有生產 Postgres 自動、安全地 migration（新表＋加欄位，不丟資料）。
+- **API**：只限 admin 新增／修改／刪除；viewer 只可讀自己 tenant 的 site。每次變更寫審計記錄（舊值／新值）。
+- **UI**：*Settings → Sites* 的「Host mappings」：表格新增／編輯／刪除；「Paste hosts file」解析 Windows hosts 格式（IP 後接一個或多個 hostname，忽略註解及空行）。顯示 collector 是否已回報套用目前版本。
+- **下發**：經現有 `/agent/v1/config`（bump `config_version`）。Collector 不重啟即時套用，以 **process 內的 resolver override** 用於自己的檢查（網站／URL 監測，以及使用 hostname 的設備／TCP 檢查）；**不可修改 /etc/hosts**。HTTPS 仍以原 hostname 作 SNI 及 Host header，憑證驗證及 SSL 到期檢查照常。中央 mapping 優先；否則照常用 DNS 及 Docker `extra_hosts`。
+- **回報**：collector 在 heartbeat 回報已套用的 mapping 數目及版本。
+- **相容**：舊 collector 忽略新欄位；新 collector（0.4.0）配舊中央時行為與現在相同。
