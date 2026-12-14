@@ -12,13 +12,9 @@ import Settings from "./pages/Settings";
 import Users from "./pages/Users";
 import Websites from "./pages/Websites";
 
+/** Company logo (118x80 source): shown at 40px tall, i.e. 2x density, never upscaled. */
 function Logo() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden>
-      <circle cx="16" cy="16" r="13" fill="none" stroke="var(--accent)" strokeWidth="4" />
-      <circle cx="16" cy="16" r="4" fill="var(--accent)" />
-    </svg>
-  );
+  return <img className="logo" src="/logo.png" alt="" width={59} height={40} />;
 }
 
 function LiveDot() {

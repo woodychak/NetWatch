@@ -31,9 +31,9 @@ export default function Login() {
   return (
     <div className="login">
       <div className="card">
-        <div className="brand" style={{ padding: "0 0 12px" }}>
-          <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden><circle cx="16" cy="16" r="13" fill="none" stroke="var(--accent)" strokeWidth="4" /><circle cx="16" cy="16" r="4" fill="var(--accent)" /></svg>
-          NetWatch
+        <div className="login-brand">
+          <img className="logo" src="/logo.png" alt="" width={88} height={60} />
+          <div className="login-name">NetWatch</div>
         </div>
         <form onSubmit={submit}>
           <Field label="Email"><input type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></Field>
