@@ -7,8 +7,8 @@
   --good-bg: #e7f6e7; --warning-bg: #fdf3dc; --serious-bg: #fcebe3; --critical-bg: #fbe7e7; --muted-bg: #eeeeeb;
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.04);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
-  /* brand areas show the (transparent) logo on a very dark background */
-  --brand-bg: #0d0d0d; --brand-fg: #f0efec; --login-band: #0d0d0d;
+  /* light theme: logo directly on the normal light background (dark theme: on the dark page colour) */
+  --brand-bg: transparent; --brand-fg: var(--fg); --login-band: transparent; --login-band-line: transparent;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -20,7 +20,7 @@
     --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #e66767; --info: #3987e5;
     --good-bg: #13280f; --warning-bg: #2e2510; --serious-bg: #2f1d14; --critical-bg: #321616; --muted-bg: #262624;
     --shadow: none; color-scheme: dark;
-    --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page);
+    --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page); --login-band-line: var(--line);
   }
 }
 :root[data-theme="dark"] {
@@ -31,7 +31,7 @@
   --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #e66767; --info: #3987e5;
   --good-bg: #13280f; --warning-bg: #2e2510; --serious-bg: #2f1d14; --critical-bg: #321616; --muted-bg: #262624;
   --shadow: none; color-scheme: dark;
-  --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page);
+  --brand-bg: transparent; --brand-fg: var(--fg); --login-band: var(--page); --login-band-line: var(--line);
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
@@ -53,9 +53,9 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 /* company logo: 322x218 source, displayed at <= half that so it stays crisp on 2x displays */
 .logo { flex: none; display: block; height: auto; object-fit: contain; }
 .brand .logo { width: 59px; height: 40px; }
-/* full-bleed dark band across the top of the login card (cancels the card's 16px padding) */
+/* login card brand band (cancels the card's 16px padding): dark theme = page colour, light theme = transparent */
 .login-brand { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: -16px -16px 16px; padding: 20px 16px 16px;
-  background: var(--login-band); color: var(--brand-fg); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--line); }
+  background: var(--login-band); color: var(--brand-fg); border-radius: 9px 9px 0 0; border-bottom: 1px solid var(--login-band-line); }
 .login-brand .logo { width: 88px; height: 60px; }
 .login-name { font-weight: 700; font-size: 18px; letter-spacing: .01em; }
 .nav a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 7px; color: var(--fg-2); font-weight: 500; }
