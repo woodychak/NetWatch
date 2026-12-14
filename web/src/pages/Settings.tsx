@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { ErrorBox, Field, LogModeBadge, Modal, useData } from "../components/ui";
+import HostMappings, { HostMapStatus } from "./HostMappings";
 import type { Site, Tenant } from "../types";
 
 interface Smtp { host: string; port: number; security: string; username: string; password_set: boolean; from_addr: string; enabled: boolean; allowed_hosts: string[] }
@@ -97,12 +98,14 @@ function TenantsSites() {
       <div className="card">
         <div className="card-head"><h2>Sites</h2><button onClick={() => setEditS({ tenant_id: tenants.data?.[0]?.id, location: "", upload_logs: null })}>Add site</button></div>
         <div className="table-wrap"><table>
-          <thead><tr><th>Site</th><th>Tenant</th><th>Effective log mode</th><th>Local log retention</th><th>Location</th><th>Config version</th></tr></thead>
+          <thead><tr><th>Site</th><th>Tenant</th><th>Effective log mode</th><th>Local log retention</th><th>Host mappings</th><th>Location</th><th>Config version</th></tr></thead>
           <tbody>{(sites.data || []).map((s) => (
             <tr key={s.id} className="click" onClick={() => setEditS(s)}>
               <td><b>{s.name}</b></td><td>{s.tenant_name}</td>
               <td><LogModeBadge upload={s.effective_upload_logs} inherited={s.upload_logs === null} /></td>
               <td><RetentionCell s={s} /></td>
+              <td><div>{s.host_map_count ? `${s.host_map_count} · v${s.host_map_version}` : <span className="muted">none</span>}</div>
+                {(s.host_map_count || s.host_map_version > 0) ? <HostMapStatus version={s.host_map_version} reported={s.host_map_reported} /> : null}</td>
               <td>{s.location}</td><td>v{s.config_version}</td>
             </tr>
           ))}</tbody>
@@ -114,7 +117,7 @@ function TenantsSites() {
         </p>
       </div>
       {editT && <TenantForm t={editT} onClose={() => setEditT(null)} onSaved={() => { setEditT(null); reload(); }} />}
-      {editS && <SiteForm s={editS} tenants={tenants.data || []} onClose={() => setEditS(null)} onSaved={() => { setEditS(null); reload(); }} />}
+      {editS && <SiteForm s={editS} tenants={tenants.data || []} onClose={() => setEditS(null)} onSaved={() => { setEditS(null); reload(); }} onChanged={reload} />}
     </>
   );
 }
@@ -159,11 +162,11 @@ function Seg<T extends string | number | boolean | null>({ value, options, onCha
   );
 }
 
-function FormShell({ title, error, onClose, onSave, onDelete, children }: {
-  title: string; error: unknown; onClose: () => void; onSave: () => void; onDelete?: () => void; children: ReactNode;
+function FormShell({ title, error, onClose, onSave, onDelete, children, wide }: {
+  title: string; error: unknown; onClose: () => void; onSave: () => void; onDelete?: () => void; children: ReactNode; wide?: boolean;
 }) {
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal title={title} onClose={onClose} wide={wide}>
       <div className="form-grid">{children}</div>
       <ErrorBox error={error} />
       <div className="actions">
@@ -205,7 +208,7 @@ function TenantForm({ t, onClose, onSaved }: { t: Partial<Tenant>; onClose: () =
   );
 }
 
-function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants: Tenant[]; onClose: () => void; onSaved: () => void }) {
+function SiteForm({ s, tenants, onClose, onSaved, onChanged }: { s: Partial<Site>; tenants: Tenant[]; onClose: () => void; onSaved: () => void; onChanged?: () => void }) {
   const [f, setF] = useState({ tenant_id: s.tenant_id ?? tenants[0]?.id, name: s.name || "", location: s.location || "", upload_logs: s.upload_logs ?? null });
   // empty = use the collector's default (LOCAL_LOG_RETENTION_DAYS / LOCAL_LOG_MAX_ROWS)
   const [ret, setRet] = useState({ days: s.local_log_retention_days?.toString() ?? "", rows: s.local_log_max_rows?.toString() ?? "" });
@@ -222,7 +225,7 @@ function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants:
     } catch (e) { setError(e); }
   };
   return (
-    <FormShell title={s.id ? "Edit site" : "New site"} error={error} onClose={onClose} onSave={save}
+    <FormShell title={s.id ? "Edit site" : "New site"} error={error} onClose={onClose} onSave={save} wide={!!s.id}
       onDelete={s.id ? () => confirmDelete(`/api/sites/${s.id}`, onSaved, setError) : undefined}>
       <Field label="Tenant" hint={s.id ? "A site cannot be moved to another tenant" : undefined}>
         <select value={f.tenant_id} disabled={!!s.id} onChange={(e) => setF({ ...f, tenant_id: Number(e.target.value) })}>
@@ -252,6 +255,8 @@ function SiteForm({ s, tenants, onClose, onSaved }: { s: Partial<Site>; tenants:
           <div className="seg-help">Applies to logs the collector keeps locally (Local-only). Changes reach the collector within ≈15 s; the next prune (every 5 min) uses them.</div>
         </div>
       )}
+      {s.id && <HostMappings siteId={s.id} onChanged={onChanged} />}
+      {!s.id && <div className="field full seg-help">Host mappings can be added after the site is created.</div>}
     </FormShell>
   );
 }

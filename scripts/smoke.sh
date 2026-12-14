@@ -76,6 +76,26 @@ check "retention out of range rejected" '[ "$(put_ret "$A" "$RET_BAD")" = 422 ]'
 check "viewer cannot change retention" '[ "$(put_ret "$V" "$RET_V")" = 403 ]'
 check "viewer cannot read other tenant retention" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/sites/2/local-log-retention -H "$V")" = 404 ]'
 check "retention restored" '[ "$(put_ret "$A" "$OLD_RET")" = 200 ]'
+# per-site host mappings (hostname -> IP), applied in-process by the collector (mock-web is 10.89.0.30)
+HM_BODY='{"hostname":"smoke-intranet.globex.test","ip":"10.89.0.30","note":"smoke"}'
+HM=$(curl -s -X POST "$BASE/api/sites/2/hosts" -H "$A" -H 'content-type: application/json' -d "$HM_BODY")
+HM_ID=$(echo "$HM" | json 'd.get("id","")')
+check "admin adds host mapping ($HM_ID)" '[ -n "$HM_ID" ]'
+HM_BAD='{"hostname":"bad_name","ip":"10.0.0.300"}'
+check "invalid host mapping rejected" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/hosts -H "$A" -H content-type:application/json -d "$HM_BAD")" = 422 ]'
+check "duplicate hostname rejected" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/hosts -H "$A" -H content-type:application/json -d "$HM_BODY")" = 409 ]'
+HM_PASTE='{"text":"# hosts\n10.89.0.30  a.globex.test  b.globex.test  # web\n\nnot-an-ip x.globex.test","dry_run":true}'
+check "hosts-file paste parsed (dry run: 2 added, 1 problem)" \
+  '[ "$(curl -s -X POST $BASE/api/sites/2/hosts/import -H "$A" -H content-type:application/json -d "$HM_PASTE" | json "(len(d[\"added\"]), len(d[\"problems\"]))")" = "(2, 1)" ]'
+check "viewer cannot change host mappings" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/hosts -H "$V" -H content-type:application/json -d "$HM_BODY")" = 403 ]'
+check "viewer cannot read other tenant host mappings" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/sites/2/hosts -H "$V")" = 404 ]'
+HM_APPLIED=False
+for _ in $(seq 1 12); do  # collector pulls config on its next heartbeat (≈15 s)
+  HM_APPLIED=$(curl -s "$BASE/api/sites/2/hosts" -H "$A" | json 'all(r["applied"] for r in d["reported"]) and len(d["reported"]) > 0')
+  [ "$HM_APPLIED" = True ] && break; sleep 5
+done
+check "collector-sg reports host mappings applied" '[ "$HM_APPLIED" = True ]'
+check "host mapping removed again" '[ "$(curl -s -o /dev/null -w %{http_code} -X DELETE $BASE/api/sites/2/hosts/$HM_ID -H "$A")" = 204 ]'
 
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'

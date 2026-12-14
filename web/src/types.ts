@@ -7,6 +7,12 @@ export interface Site {
   /** collector local-log retention; null = collector default */
   local_log_retention_days: number | null; local_log_max_rows: number | null;
   local_log_retention_reported: RetentionReport[];
+  host_map_version: number; host_map_count: number | null; host_map_reported: HostMapReport[];
+}
+/** Host-mapping version a collector last reported applying (applied null = collector older than 0.4.0). */
+export interface HostMapReport {
+  agent_id: number; agent_name: string; status: string; version: string; last_heartbeat: string | null;
+  host_map_version: number | null; host_map_count: number | null; applied: boolean | null;
 }
 /** What a site's collector last reported in its heartbeat (null fields = collector older than 0.3.0). */
 export interface RetentionReport {
