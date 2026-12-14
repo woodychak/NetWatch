@@ -10,6 +10,7 @@ from .buffer import Buffer
 from .config import VERSION, Config
 from .enroll import Identity, enroll
 from .forwarder import Central, Forwarder
+from .hostmap import hostmap
 from .local_store import LocalLogStore, apply_retention
 from .logmode import LogRouter
 from .remote_query import RemoteQueryWorker
@@ -38,6 +39,8 @@ async def main() -> None:
         apply_retention(store, c, cfg.local_log_retention_days, cfg.local_log_max_rows, stats)
 
     retention(cached)
+    hostmap.apply((cached or {}).get("host_mappings"))  # before the first check runs
+    hostmap.publish(stats)
     if cached:
         router.apply_config(cached)  # log mode known before the first syslog message is routed
     log.info("log mode %s; local log store has %d rows", router.mode, store.count())
@@ -64,6 +67,9 @@ async def main() -> None:
 
     def on_config(c: dict) -> None:
         retention(c)
+        # centrally managed hostname -> IP overrides; applied live, in-process only (never /etc/hosts)
+        hostmap.apply(c.get("host_mappings"))
+        hostmap.publish(stats)
         router.apply_config(c)
         pollers.apply_config(c)
 

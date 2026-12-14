@@ -1,6 +1,8 @@
 """Redfish health checks (Dell iDRAC, HPE iLO, Lenovo XCC)."""
 import httpx
 
+from .hostmap import hostmap
+
 
 async def _get(client: httpx.AsyncClient, base: str, path: str) -> dict:
     r = await client.get(base + path)
@@ -19,7 +21,8 @@ async def poll(dev: dict, timeout: float = 8.0) -> dict:
     base = rf["url"].rstrip("/")
     auth = (rf.get("username") or "", rf.get("password") or "")
     try:
-        async with httpx.AsyncClient(auth=auth, verify=bool(rf.get("verify_tls")), timeout=timeout) as client:
+        async with httpx.AsyncClient(auth=auth, timeout=timeout,
+                                     **hostmap.client_kwargs(verify=bool(rf.get("verify_tls")))) as client:
             sys_path = await _first_member(client, base, "/redfish/v1/Systems")
             chassis_path = await _first_member(client, base, "/redfish/v1/Chassis")
             system = await _get(client, base, sys_path) if sys_path else {}

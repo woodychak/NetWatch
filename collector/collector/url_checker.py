@@ -8,20 +8,25 @@ from urllib.parse import urlparse
 import httpx
 from cryptography import x509
 
+from .hostmap import hostmap
+
 _cert_cache: dict[tuple[str, int], tuple[float, dict]] = {}
 CERT_CACHE_SECONDS = 600
 
 
 async def fetch_certificate(host: str, port: int, timeout: float) -> dict:
-    """Read the server certificate even if it is self-signed or expired."""
-    key = (host, port)
+    """Read the server certificate even if it is self-signed or expired.
+
+    Connects to the centrally mapped IP if there is one, but always sends the original hostname as SNI."""
+    target = hostmap.resolve(host)
+    key = (host, port, target)
     hit = _cert_cache.get(key)
     if hit and time.monotonic() - hit[0] < CERT_CACHE_SECONDS:
         return hit[1]
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ctx, server_hostname=host),
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(target, port, ssl=ctx, server_hostname=host),
                                             timeout)
     try:
         der = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
@@ -50,7 +55,8 @@ async def check(mon: dict) -> dict:
               "status_code": None, "response_ms": None, "error": None}
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(verify=bool(mon.get("verify_tls", True)), timeout=timeout,
+        async with httpx.AsyncClient(**hostmap.client_kwargs(verify=bool(mon.get("verify_tls", True))),
+                                     timeout=timeout,
                                      follow_redirects=True,
                                      headers={"User-Agent": "NetWatch-URL-Monitor/0.1"}) as client:
             r = await client.get(url)

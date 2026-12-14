@@ -6,6 +6,8 @@ from pysnmp.hlapi.v3arch.asyncio import (CommunityData, ContextData, ObjectIdent
                                          usmDESPrivProtocol, usmHMAC192SHA256AuthProtocol, usmHMACMD5AuthProtocol,
                                          usmHMACSHAAuthProtocol, usmNoPrivProtocol)
 
+from .hostmap import hostmap
+
 log = logging.getLogger("collector.snmp")
 
 SYS = {
@@ -83,7 +85,9 @@ async def _get(auth, target, oids: dict[str, str]) -> tuple[dict, str | None]:
 async def poll(dev: dict, timeout: float = 2.0) -> dict:
     snmp = dev["snmp"]
     auth = _auth(snmp)
-    target = await UdpTransportTarget.create((dev["ip"], int(snmp.get("port") or 161)), timeout=timeout, retries=1)
+    # the device address may be a hostname with a central host mapping
+    target = await UdpTransportTarget.create((hostmap.resolve(dev["ip"]), int(snmp.get("port") or 161)),
+                                             timeout=timeout, retries=1)
     oids = SYS | VENDOR.get(dev.get("vendor"), VENDOR["other"])
     data, err = await _get(auth, target, oids)
     if err:
