@@ -12,7 +12,7 @@ import Settings from "./pages/Settings";
 import Users from "./pages/Users";
 import Websites from "./pages/Websites";
 
-/** Company logo (118x80 source): shown at 40px tall, i.e. 2x density, never upscaled. */
+/** Company logo (322x218 source): shown at 40px tall, so it stays crisp on 2x/3x displays. */
 function Logo() {
   return <img className="logo" src="/logo.png" alt="" width={59} height={40} />;
 }
