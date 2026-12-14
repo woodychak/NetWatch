@@ -42,6 +42,8 @@ class Site(Base):
     # retention of the collector's local log store (local-only logs); None = collector's env default
     local_log_retention_days: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     local_log_max_rows: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    # bumped on every host-mapping change; the collector reports the version it applied
+    host_map_version: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     tenant: Mapped[Tenant] = relationship(back_populates="sites")
 
@@ -233,3 +235,17 @@ class UrlMonitor(Base):
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
 
     site: Mapped[Site] = relationship()
+
+
+class SiteHostMapping(Base):
+    """hostname -> IP override applied in-process by the site's collector (never /etc/hosts)."""
+    __tablename__ = "site_host_mappings"
+    __table_args__ = (UniqueConstraint("site_id", "hostname"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
+    hostname: Mapped[str] = mapped_column(String(253))  # lower-case, no trailing dot
+    ip: Mapped[str] = mapped_column(String(64))         # normalised IPv4 / IPv6
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow)
+

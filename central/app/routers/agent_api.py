@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import audit, ingest, pki
 from ..crypto import decrypt
 from ..db import get_db
-from ..models import Agent, AlertRule, Device, EnrollmentToken, Site, Tenant, UrlMonitor, utcnow
+from ..models import (Agent, AlertRule, Device, EnrollmentToken, Site, SiteHostMapping, Tenant, UrlMonitor,
+                      utcnow)
 from ..realtime import hub
 from ..schemas import CollectorAlertsIn, EnrollIn, HeartbeatIn, IngestIn, LocalLogResultIn
 
@@ -98,6 +99,8 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
     keyword_rules = await engine.rules(db, "keyword", site.tenant_id, cached=False)
     monitors = (await db.execute(select(UrlMonitor).where(UrlMonitor.site_id == site.id,
                                                           UrlMonitor.enabled.is_(True)))).scalars().all()
+    host_maps = (await db.execute(select(SiteHostMapping).where(SiteHostMapping.site_id == site.id)
+                                  .order_by(SiteHostMapping.hostname))).scalars().all()
     out_devices = []
     for d in devices:
         item = {"id": d.id, "name": d.name, "ip": d.ip, "vendor": d.vendor, "device_type": d.device_type}
@@ -129,6 +132,10 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
         # retention of the collector's local log store; null = the collector's own env default.
         # Older collectors ignore this key.
         "local_log_retention": {"days": site.local_log_retention_days, "max_rows": site.local_log_max_rows},
+        # hostname -> IP overrides applied in-process for the collector's own checks (never /etc/hosts).
+        # Older collectors ignore this key.
+        "host_mappings": {"version": site.host_map_version or 0,
+                          "entries": [{"hostname": m.hostname, "ip": m.ip} for m in host_maps]},
         "poll_interval_seconds": 30,
         "devices": out_devices,
         "url_monitors": [

@@ -7,6 +7,19 @@ def tenant(t: Tenant) -> dict:
             "created_at": t.created_at}
 
 
+def reported_hosts(agents, version: int) -> list[dict]:
+    """What each collector last reported in its heartbeat. applied=None: collector older than 0.4.0."""
+    out = []
+    for a in agents:
+        info = a.info or {}
+        v = info.get("host_map_version")
+        out.append({"agent_id": a.id, "agent_name": a.name, "status": a.status, "version": a.version,
+                    "last_heartbeat": a.last_heartbeat, "host_map_version": v,
+                    "host_map_count": info.get("host_map_count"),
+                    "applied": None if v is None else v == version})
+    return out
+
+
 def reported_retention(agents) -> list[dict]:
     """Local-log retention the site's collectors last reported in their heartbeat (None = older collector)."""
     out = []
@@ -20,7 +33,7 @@ def reported_retention(agents) -> list[dict]:
     return out
 
 
-def site(s: Site, t: Tenant, agents=None) -> dict:
+def site(s: Site, t: Tenant, agents=None, host_count: int | None = None) -> dict:
     return {
         "id": s.id, "tenant_id": s.tenant_id, "tenant_name": t.name, "name": s.name,
         "location": s.location, "config_version": s.config_version, "created_at": s.created_at,
@@ -30,6 +43,9 @@ def site(s: Site, t: Tenant, agents=None) -> dict:
         "local_log_retention_days": s.local_log_retention_days,  # null = collector default
         "local_log_max_rows": s.local_log_max_rows,
         "local_log_retention_reported": reported_retention(agents or []),
+        "host_map_version": s.host_map_version or 0,
+        "host_map_count": host_count,
+        "host_map_reported": reported_hosts(agents or [], s.host_map_version or 0),
     }
 
 

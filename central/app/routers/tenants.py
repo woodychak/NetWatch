@@ -1,11 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import audit, serialize
 from ..db import get_db
-from ..models import Agent, Site, Tenant, User
+from ..models import Agent, Site, SiteHostMapping, Tenant, User
 from ..schemas import LocalLogRetentionIn, SiteIn, TenantIn
 from ..security import current_user, ensure_tenant, require_admin, tenant_scope
 
@@ -80,7 +80,9 @@ async def list_sites(tenant_id: int | None = None, user: User = Depends(current_
         for a in (await db.execute(select(Agent).where(Agent.site_id.in_([s.id for s, _ in rows]))
                   .order_by(Agent.name))).scalars():
             agents.setdefault(a.site_id, []).append(a)
-    return [serialize.site(s, t, agents.get(s.id)) for s, t in rows]
+    counts = dict((await db.execute(select(SiteHostMapping.site_id, func.count()).group_by(SiteHostMapping.site_id)))
+                  .all()) if rows else {}
+    return [serialize.site(s, t, agents.get(s.id), counts.get(s.id, 0)) for s, t in rows]
 
 
 async def _site_agents(db: AsyncSession, site_id: int) -> list[Agent]:

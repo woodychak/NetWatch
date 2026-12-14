@@ -251,3 +251,38 @@ class LocalLogResultIn(BaseModel):
     store_rows: int | None = None   # rows in the collector's local store
     oldest: str | None = None       # oldest row kept (retention)
     error: str = Field("", max_length=500)
+
+
+class HostMappingIn(BaseModel):
+    """One hostname -> IP override for a site's collector."""
+    hostname: str = Field(max_length=254)
+    ip: str = Field(max_length=64)
+    note: str = Field("", max_length=200)
+
+    @field_validator("hostname")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        from .hostmap import normalize_hostname
+        return normalize_hostname(v)
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        from .hostmap import normalize_ip
+        return normalize_ip(v)
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, v: str) -> str:
+        return v.strip()
+
+
+class HostImportIn(BaseModel):
+    """Paste a hosts file (``text``) or send parsed ``entries``.
+    mode "merge": add new / update existing hostnames; "replace": the site's list becomes exactly this.
+    dry_run: only parse/validate and report what would change."""
+    text: str | None = Field(None, max_length=200_000)
+    entries: list[HostMappingIn] | None = Field(None, max_length=2000)
+    mode: Literal["merge", "replace"] = "merge"
+    dry_run: bool = False
+

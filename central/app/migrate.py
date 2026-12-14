@@ -27,6 +27,8 @@ COLUMNS: list[tuple[str, str, str, list[str]]] = [
     # so the upgrade changes nothing until an admin sets a value
     ("sites", "local_log_retention_days", "INTEGER", []),
     ("sites", "local_log_max_rows", "BIGINT", []),
+    # host mappings: the site_host_mappings table itself is new, so create_all creates it
+    ("sites", "host_map_version", "INTEGER NOT NULL DEFAULT 0", []),
 ]
 
 
