@@ -2,12 +2,6 @@ import { useState, type FormEvent } from "react";
 import { useAuth } from "../auth";
 import { ErrorBox, Field } from "../components/ui";
 
-const DEMO = [
-  ["admin@netwatch.example.com", "Admin123!", "Zen IT admin"],
-  ["viewer@acme.example.com", "Viewer123!", "Acme read-only"],
-  ["viewer@globex.example.com", "Viewer123!", "Globex read-only"],
-];
-
 export default function Login() {
   const { login } = useAuth();
   const [email, setEmail] = useState("");
@@ -15,12 +9,12 @@ export default function Login() {
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
 
-  const submit = async (e?: FormEvent, em = email, pw = password) => {
-    e?.preventDefault();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await login(em, pw);
+      await login(email, password);
     } catch (err) {
       setError(err);
     } finally {
@@ -41,14 +35,6 @@ export default function Login() {
           <ErrorBox error={error} />
           <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         </form>
-        <div className="demo-accts">
-          Local demo accounts:
-          <div>
-            {DEMO.map(([em, pw, label]) => (
-              <button key={em} type="button" className="secondary small" onClick={() => { setEmail(em); setPassword(pw); submit(undefined, em, pw); }}>{label}</button>
-            ))}
-          </div>
-        </div>
       </div>
     </div>
   );
