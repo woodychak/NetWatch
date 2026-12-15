@@ -6,9 +6,8 @@ import { dt } from "../fmt";
 import { Empty, ErrorBox, Field, Modal, useData } from "../components/ui";
 import type { Asset, AssetList, Device, Site, Tenant } from "../types";
 import DiscoveryView from "./DiscoveryView";
+import { TYPES } from "../assetTypes";
 
-export const TYPES: [string, string][] = [["server", "Server"], ["switch", "Switch"], ["firewall", "Firewall"], ["ap", "Access point"],
-  ["nas", "NAS"], ["pc", "PC / laptop"], ["printer", "Printer"], ["ups", "UPS"], ["phone", "Phone"], ["other", "Other"]];
 const STATUSES: [string, string][] = [["in_use", "In use"], ["spare", "Spare"], ["repair", "Repair"], ["retired", "Retired"]];
 const WARRANTY: [string, string][] = [["expired", "Expired"], ["expiring", "Expiring ≤ 90 days"], ["ok", "Covered"], ["none", "No warranty date"]];
 const PAGE = 50;

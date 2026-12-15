@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { api, qs } from "../api";
 import { ago, dt } from "../fmt";
 import { Empty, ErrorBox, Field, Modal, useData } from "../components/ui";
-import { AssetForm, TYPES } from "./Assets";
+import { TYPES } from "../assetTypes";
+import { AssetForm } from "./Assets";
 import type { Asset, AssetList, DiscoveredDevice, DiscoveryList, DiscoverySettings, Site, Tenant } from "../types";
 
 const TYPE_LABEL = Object.fromEntries(TYPES);
