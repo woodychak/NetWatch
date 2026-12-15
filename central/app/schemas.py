@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -284,5 +285,73 @@ class HostImportIn(BaseModel):
     text: str | None = Field(None, max_length=200_000)
     entries: list[HostMappingIn] | None = Field(None, max_length=2000)
     mode: Literal["merge", "replace"] = "merge"
+    dry_run: bool = False
+
+
+AssetType = Literal["server", "switch", "firewall", "ap", "nas", "pc", "printer", "ups", "phone", "other"]
+AssetStatus = Literal["in_use", "spare", "repair", "retired"]
+
+
+class AssetIn(BaseModel):
+    """IT asset (create / full update). tenant_id is fixed after creation."""
+    tenant_id: int
+    site_id: int | None = None
+    device_id: int | None = None           # optional link to a monitored device of the same tenant
+    asset_tag: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=200)
+    asset_type: AssetType = "other"
+    brand: str = Field("", max_length=100)
+    model: str = Field("", max_length=120)
+    serial_number: str = Field("", max_length=120)
+    ip: str = Field("", max_length=64)
+    mac: str = Field("", max_length=32)
+    hostname: str = Field("", max_length=254)
+    location: str = Field("", max_length=200)
+    assigned_user: str = Field("", max_length=200)
+    purchase_date: date | None = None
+    supplier: str = Field("", max_length=200)
+    cost: Decimal | None = Field(None, ge=0, lt=Decimal("1e10"), decimal_places=2)
+    warranty_expiry: date | None = None
+    status: AssetStatus = "in_use"
+    notes: str = Field("", max_length=5000)
+
+    @field_validator("asset_tag", "name", "brand", "model", "serial_number", "location", "assigned_user", "supplier")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = v.strip()
+        return v
+
+    @field_validator("asset_tag", "name")
+    @classmethod
+    def _required(cls, v: str) -> str:
+        if not v:
+            raise ValueError("must not be empty")
+        return v
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        from .assets import normalize_ip
+        return normalize_ip(v)
+
+    @field_validator("mac")
+    @classmethod
+    def _mac(cls, v: str) -> str:
+        from .assets import normalize_mac
+        return normalize_mac(v)
+
+    @field_validator("hostname")
+    @classmethod
+    def _host(cls, v: str) -> str:
+        from .assets import normalize_asset_hostname
+        return normalize_asset_hostname(v)
+
+
+class AssetImportIn(BaseModel):
+    """CSV text, or an .xlsx file as base64. Rows are matched on (tenant, asset tag): new tags are created,
+    existing ones updated. Nothing is written if any row is invalid. dry_run: validate and preview only."""
+    format: Literal["csv", "xlsx"] = "csv"
+    content: str = Field(max_length=10_000_000)  # CSV text or base64 xlsx
+    tenant_id: int | None = None  # default tenant for rows without a Tenant column (required for admins then)
     dry_run: bool = False
 

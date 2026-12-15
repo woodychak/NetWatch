@@ -10,3 +10,4 @@ bcrypt==4.2.1
 cryptography==44.0.0
 clickhouse-connect==0.8.11
 aiosmtplib==3.0.2
+openpyxl==3.1.5

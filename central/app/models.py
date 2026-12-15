@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, false, text
+from sqlalchemy import (JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text,
+                        UniqueConstraint, false, text)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -246,6 +247,39 @@ class SiteHostMapping(Base):
     hostname: Mapped[str] = mapped_column(String(253))  # lower-case, no trailing dot
     ip: Mapped[str] = mapped_column(String(64))         # normalised IPv4 / IPv6
     note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow)
+
+
+ASSET_TYPES = ("server", "switch", "firewall", "ap", "nas", "pc", "printer", "ups", "phone", "other")
+ASSET_STATUSES = ("in_use", "spare", "repair", "retired")
+
+
+class Asset(Base):
+    """IT asset register entry. Belongs to a tenant, optionally to a site and to a monitored device."""
+    __tablename__ = "assets"
+    __table_args__ = (UniqueConstraint("tenant_id", "asset_tag"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[int | None] = mapped_column(ForeignKey("sites.id", ondelete="SET NULL"), nullable=True, index=True)
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id", ondelete="SET NULL"), nullable=True)
+    asset_tag: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200))
+    asset_type: Mapped[str] = mapped_column(String(16), default="other")   # ASSET_TYPES
+    brand: Mapped[str] = mapped_column(String(100), default="")
+    model: Mapped[str] = mapped_column(String(120), default="")
+    serial_number: Mapped[str] = mapped_column(String(120), default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    mac: Mapped[str] = mapped_column(String(17), default="")              # AA:BB:CC:DD:EE:FF
+    hostname: Mapped[str] = mapped_column(String(253), default="")
+    location: Mapped[str] = mapped_column(String(200), default="")
+    assigned_user: Mapped[str] = mapped_column(String(200), default="")
+    purchase_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    supplier: Mapped[str] = mapped_column(String(200), default="")
+    cost: Mapped[float | None] = mapped_column(Numeric(12, 2), nullable=True)
+    warranty_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="in_use")     # ASSET_STATUSES
+    notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow)
 
