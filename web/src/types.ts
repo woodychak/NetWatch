@@ -57,3 +57,14 @@ export interface Monitor {
   last_check: string | null; last_status_code: number | null; last_response_ms: number | null; last_error: string;
   ssl_expires_at: string | null; ssl_issuer: string; uptime_24h?: number | null; uptime_7d?: number | null; avg_response_ms_24h?: number | null;
 }
+/** IT asset register entry (GET /api/assets). */
+export interface Asset {
+  id: number; tenant_id: number; tenant_name: string | null; site_id: number | null; site_name: string | null;
+  device_id: number | null; device_name: string | null; asset_tag: string; name: string;
+  asset_type: string; type_label: string; brand: string; model: string; serial_number: string; ip: string; mac: string;
+  hostname: string; location: string; assigned_user: string; purchase_date: string | null; supplier: string; cost: number | null;
+  warranty_expiry: string | null; warranty_state: "none" | "expired" | "expiring" | "ok"; warranty_days_left: number | null;
+  status: string; status_label: string; notes: string; created_at: string; updated_at: string;
+}
+export interface AssetList { total: number; items: Asset[]; limit: number; offset: number }
+

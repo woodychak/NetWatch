@@ -96,6 +96,28 @@ for _ in $(seq 1 12); do  # collector pulls config on its next heartbeat (≈15 
 done
 check "collector-sg reports host mappings applied" '[ "$HM_APPLIED" = True ]'
 check "host mapping removed again" '[ "$(curl -s -o /dev/null -w %{http_code} -X DELETE $BASE/api/sites/2/hosts/$HM_ID -H "$A")" = 204 ]'
+# IT asset register (Globex asset; the Acme viewer must not see or change it)
+GX_TID=$(curl -s "$BASE/api/tenants" -H "$A" | json '[t["id"] for t in d if t["name"].startswith("Globex")][0]')
+AS_TAG="SMOKE-$RANDOM$RANDOM"
+AS_WARRANTY=$(python3 -c "import datetime; print(datetime.date.today() + datetime.timedelta(days=30))")
+AS_BODY="{\"tenant_id\":$GX_TID,\"site_id\":2,\"asset_tag\":\"$AS_TAG\",\"name\":\"Smoke server\",\"asset_type\":\"server\",\"ip\":\"10.89.0.22\",\"mac\":\"aa-bb-cc-00-11-22\",\"purchase_date\":\"2025-01-15\",\"warranty_expiry\":\"$AS_WARRANTY\"}"
+AS_ID=$(curl -s -X POST "$BASE/api/assets" -H "$A" -H 'content-type: application/json' -d "$AS_BODY" | json 'd.get("id","")')
+check "admin creates asset ($AS_TAG)" '[ -n "$AS_ID" ]'
+AS_BAD="{\"tenant_id\":$GX_TID,\"asset_tag\":\"$AS_TAG-X\",\"name\":\"x\",\"mac\":\"not-a-mac\"}"
+check "invalid asset MAC rejected" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/assets -H "$A" -H content-type:application/json -d "$AS_BAD")" = 422 ]'
+check "duplicate asset tag rejected" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/assets -H "$A" -H content-type:application/json -d "$AS_BODY")" = 409 ]'
+check "asset list filter (warranty expiring)" '[ "$(curl -s "$BASE/api/assets?q=$AS_TAG&warranty=expiring" -H "$A" | json "d[\"total\"]")" = 1 ]'
+check "viewer cannot create asset" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/assets -H "$V" -H content-type:application/json -d "$AS_BODY")" = 403 ]'
+check "viewer cannot see other tenant asset (list)" '[ "$(curl -s "$BASE/api/assets?q=$AS_TAG" -H "$V" | json "d[\"total\"]")" = 0 ]'
+check "viewer cannot open other tenant asset" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/assets/$AS_ID -H "$V")" = 404 ]'
+check "asset CSV export" 'curl -s "$BASE/api/assets/export.csv?q=$AS_TAG" -H "$A" | grep -q "$AS_TAG,Smoke server,Server"'
+xlsx_has_tag() { curl -s "$BASE/api/assets/export.xlsx?q=$AS_TAG" -H "$1" | python3 -c "
+import io, sys, zipfile
+z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+print(any('$AS_TAG' in z.read(n).decode() for n in z.namelist() if n.startswith('xl/')))"; }
+check "asset Excel export (.xlsx contains the asset)" '[ "$(xlsx_has_tag "$A")" = True ]'
+check "viewer Excel export is tenant-scoped" '[ "$(xlsx_has_tag "$V")" = False ]'
+check "asset deleted again" '[ "$(curl -s -o /dev/null -w %{http_code} -X DELETE $BASE/api/assets/$AS_ID -H "$A")" = 204 ]'
 
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'

@@ -93,6 +93,10 @@ th { text-align: left; font-size: 12px; font-weight: 600; color: var(--fg-3); pa
 td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tr:last-child td { border-bottom: 0; }
 tr.click { cursor: pointer; } tr.click:hover td { background: var(--surface-2); }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; } th.sortable:hover { color: var(--fg); }
+/* asset warranty highlight: a coloured left edge on the row (the badge carries the text) */
+tr.row-critical td:first-child { box-shadow: inset 3px 0 0 var(--critical); }
+tr.row-warning td:first-child { box-shadow: inset 3px 0 0 var(--warning); }
 td.msg { font-family: var(--mono); font-size: 12.5px; word-break: break-word; min-width: 280px; }
 td.nowrap, th.nowrap { white-space: nowrap; }
 tr.flash td { animation: flash 1.6s ease-out; }

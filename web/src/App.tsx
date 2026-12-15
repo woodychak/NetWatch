@@ -9,6 +9,7 @@ import Devices from "./pages/Devices";
 import Login from "./pages/Login";
 import Logs from "./pages/Logs";
 import Settings from "./pages/Settings";
+import Assets from "./pages/Assets";
 import Users from "./pages/Users";
 import Websites from "./pages/Websites";
 
@@ -36,6 +37,7 @@ function Shell() {
             <NavLink to="/logs">Logs</NavLink>
             <NavLink to="/alerts">Alerts</NavLink>
             <NavLink to="/agents">Collectors</NavLink>
+            <NavLink to="/assets">Assets</NavLink>
             {isAdmin && (
               <>
                 <div className="sep">Administration</div>
@@ -64,6 +66,7 @@ function Shell() {
             <Route path="/logs" element={<Logs />} />
             <Route path="/alerts" element={<Alerts />} />
             <Route path="/agents" element={<Agents />} />
+            <Route path="/assets" element={<Assets />} />
             {isAdmin && <Route path="/settings" element={<Settings />} />}
             {isAdmin && <Route path="/users" element={<Users />} />}
             {isAdmin && <Route path="/audit" element={<Audit />} />}
