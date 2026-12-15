@@ -58,12 +58,39 @@ def device(d: Device, site_name: str | None = None, tenant_id: int | None = None
         "poll_snmp": d.poll_snmp, "snmp_version": d.snmp_version, "snmp_port": d.snmp_port,
         "snmp_community_set": bool(d.snmp_community_enc),
         "snmp_v3_username": (d.snmp_v3 or {}).get("username"),
+        "snmp_v3_auth_protocol": (d.snmp_v3 or {}).get("auth_protocol"),
+        "snmp_v3_priv_protocol": (d.snmp_v3 or {}).get("priv_protocol"),
+        "snmp_v3_auth_key_set": bool((d.snmp_v3 or {}).get("auth_key_enc")),
+        "snmp_v3_priv_key_set": bool((d.snmp_v3 or {}).get("priv_key_enc")),
         "poll_redfish": d.poll_redfish, "redfish_url": d.redfish_url,
         "redfish_username": d.redfish_username, "redfish_password_set": bool(d.redfish_password_enc),
         "redfish_verify_tls": d.redfish_verify_tls,
         "status": d.status, "status_reason": d.status_reason, "status_changed_at": d.status_changed_at,
-        "last_seen": d.last_seen, "last_poll": d.last_poll, "metrics": d.metrics or {},
+        "last_seen": d.last_seen, "last_poll": d.last_poll,
+        "metrics": {k: v for k, v in (d.metrics or {}).items() if k != "_owners"},
+        "component_faults": component_faults(d),
     }
+
+
+def component_faults(d: Device) -> list[dict]:
+    """Open hardware faults, one row per component even when SNMP and Redfish both report it, worst first."""
+    rank = {"Warning": 2, "Critical": 3}
+    out: dict[str, dict] = {}
+    for source, st in sorted((d.component_state or {}).items()):
+        for key, f in ((st or {}).get("faults") or {}).items():
+            row = out.get(key)
+            if row is None:
+                out[key] = {"key": key, "source": source, "label": f.get("label"), "health": f.get("health"),
+                            "detail": f.get("detail"), "since": f.get("since")}
+                continue
+            row["source"] += f" + {source}"
+            if rank.get(f.get("health"), 0) > rank.get(row["health"], 0):
+                row["health"], row["detail"] = f.get("health"), f.get("detail") or row["detail"]
+            elif f.get("detail") and (row["detail"] or "").lower() in ("", "enabled"):
+                row["detail"] = f["detail"]  # Redfish State "Enabled" says less than SNMP's "failed"
+            if f.get("since") and (not row["since"] or f["since"] < row["since"]):
+                row["since"] = f["since"]
+    return sorted(out.values(), key=lambda f: (f["health"] != "Critical", f["label"] or ""))
 
 
 def agent(a: Agent, site_name: str | None = None, tenant_id: int | None = None,

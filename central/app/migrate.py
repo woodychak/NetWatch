@@ -31,7 +31,21 @@ COLUMNS: list[tuple[str, str, str, list[str]]] = [
     ("sites", "host_map_version", "INTEGER NOT NULL DEFAULT 0", []),
     # discovery: the site_discovery / discovered_devices tables are new (create_all); assets gets last_seen
     ("assets", "last_seen", "TIMESTAMP WITH TIME ZONE", []),
+    # vendor profiles: component fault state for hardware alerts (NULL = baseline on the next poll)
+    ("devices", "component_state", "JSON", []),
 ]
+
+# Run once, in the same start-up that first adds the column: existing installations get the default
+# "Hardware component failure" rule (new installations get it from the seed). Deleting the rule later is
+# respected because the column then already exists.
+ON_ADDED = {
+    "devices.component_state": [
+        "INSERT INTO alert_rules (tenant_id, name, rule_type, keyword, max_severity, severity, cooldown_seconds, "
+        "enabled, created_at) SELECT NULL, 'Hardware component failure', 'component_health', NULL, NULL, "
+        "'critical', 3600, TRUE, CURRENT_TIMESTAMP WHERE NOT EXISTS "
+        "(SELECT 1 FROM alert_rules WHERE rule_type = 'component_health')",
+    ],
+}
 
 
 def migrate(conn: Connection) -> list[str]:
@@ -55,4 +69,6 @@ def migrate(conn: Connection) -> list[str]:
                 added.append(f"{table}.{column}")
     for name in added:
         log.warning("schema migration: added column %s", name)
+        for stmt in ON_ADDED.get(name, []):
+            conn.execute(text(stmt))
     return added

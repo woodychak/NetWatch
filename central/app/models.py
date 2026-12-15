@@ -61,7 +61,9 @@ class Device(Base):
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(120))
     ip: Mapped[str] = mapped_column(String(64))
-    vendor: Mapped[str] = mapped_column(String(40), default="other")  # cisco|fortinet|dell|hpe|lenovo|ibm|other
+    # auto (detect from sysObjectID) | cisco|fortinet|dell|hpe|lenovo|ibm|supermicro|aruba|juniper|mikrotik|
+    # ubiquiti|paloalto|huawei|synology|qnap|apc|ups|printer|other (see collector snmp_profiles.VENDORS)
+    vendor: Mapped[str] = mapped_column(String(40), default="auto")
     device_type: Mapped[str] = mapped_column(String(40), default="other")  # switch|router|firewall|server|other
     model: Mapped[str] = mapped_column(String(120), default="")
 
@@ -84,6 +86,8 @@ class Device(Base):
     last_seen: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     last_poll: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    # hardware component faults per poll source, for component alerts (NULL = no poll yet -> baseline)
+    component_state: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
 
     site: Mapped[Site] = relationship(back_populates="devices")
@@ -141,7 +145,8 @@ class AlertRule(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     tenant_id: Mapped[int | None] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True)
     name: Mapped[str] = mapped_column(String(200))
-    rule_type: Mapped[str] = mapped_column(String(32))  # device_offline|keyword|agent_offline
+    # device_offline|keyword|agent_offline|website_down|ssl_expiry|component_health
+    rule_type: Mapped[str] = mapped_column(String(32))
     keyword: Mapped[str | None] = mapped_column(String(200), nullable=True)
     max_severity: Mapped[int | None] = mapped_column(Integer, nullable=True)  # match logs with severity <= value
     severity: Mapped[str] = mapped_column(String(16), default="warning")  # critical|warning|info

@@ -37,18 +37,32 @@ class LocalLogRetentionIn(BaseModel):
 
 
 class SnmpV3In(BaseModel):
-    username: str
+    """Keys are write-only: None/"" = keep the stored key. priv_protocol NONE = authNoPriv (stored priv key
+    is removed). AES = AES-128-CFB, SHA256 = HMAC-SHA-256 (usmHMAC192SHA256AuthProtocol, RFC 7860)."""
+    username: str = Field(min_length=1, max_length=64)
     auth_protocol: Literal["SHA", "MD5", "SHA256"] = "SHA"
-    auth_key: str | None = None
+    auth_key: str | None = Field(None, max_length=128)
     priv_protocol: Literal["AES", "DES", "NONE"] = "AES"
-    priv_key: str | None = None
+    priv_key: str | None = Field(None, max_length=128)
+
+    @field_validator("auth_key", "priv_key")
+    @classmethod
+    def _key_len(cls, v: str | None) -> str | None:
+        if v and len(v) < 8:  # RFC 3414: pass phrases shorter than 8 characters are rejected by agents
+            raise ValueError("SNMPv3 keys must be at least 8 characters")
+        return v or None
+
+
+# device vendors (collector snmp_profiles.VENDORS): "auto" detects the SNMP profile from sysObjectID
+DEVICE_VENDORS = ("auto", "dell", "hpe", "lenovo", "ibm", "supermicro", "cisco", "fortinet", "aruba", "juniper",
+                  "mikrotik", "ubiquiti", "paloalto", "huawei", "synology", "qnap", "apc", "ups", "printer", "other")
 
 
 class DeviceIn(BaseModel):
     site_id: int
     name: str = Field(min_length=1, max_length=120)
     ip: str = Field(min_length=1, max_length=64)
-    vendor: str = "other"
+    vendor: str = "auto"  # new devices detect their profile; existing devices keep the stored value
     device_type: str = "other"
     model: str = ""
     poll_snmp: bool = False
@@ -61,6 +75,14 @@ class DeviceIn(BaseModel):
     redfish_username: str | None = None
     redfish_password: str | None = None  # write-only; None = keep existing
     redfish_verify_tls: bool = False
+
+    @field_validator("vendor")
+    @classmethod
+    def _vendor(cls, v: str) -> str:
+        v = (v or "auto").strip().lower()
+        if v not in DEVICE_VENDORS:
+            raise ValueError(f"unknown vendor {v!r} (one of: {', '.join(DEVICE_VENDORS)})")
+        return v
 
     @field_validator("ip")
     @classmethod
@@ -89,7 +111,7 @@ class TokenIn(BaseModel):
 class AlertRuleIn(BaseModel):
     tenant_id: int | None = None
     name: str = Field(min_length=1, max_length=200)
-    rule_type: Literal["device_offline", "keyword", "agent_offline", "website_down", "ssl_expiry"]
+    rule_type: Literal["device_offline", "keyword", "agent_offline", "website_down", "ssl_expiry", "component_health"]
     keyword: str | None = None
     max_severity: int | None = Field(None, ge=0, le=7)
     severity: Literal["critical", "warning", "info"] = "warning"

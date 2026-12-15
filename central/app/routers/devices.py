@@ -53,13 +53,27 @@ def _apply(d: Device, body: DeviceIn) -> None:
         d.redfish_password_enc = encrypt(body.redfish_password)
     if body.snmp_v3 is not None:
         old = d.snmp_v3 or {}
-        d.snmp_v3 = {
-            "username": body.snmp_v3.username,
-            "auth_protocol": body.snmp_v3.auth_protocol,
-            "priv_protocol": body.snmp_v3.priv_protocol,
-            "auth_key_enc": encrypt(body.snmp_v3.auth_key) if body.snmp_v3.auth_key else old.get("auth_key_enc"),
-            "priv_key_enc": encrypt(body.snmp_v3.priv_key) if body.snmp_v3.priv_key else old.get("priv_key_enc"),
-        }
+        v3 = body.snmp_v3
+        auth_enc = encrypt(v3.auth_key) if v3.auth_key else old.get("auth_key_enc")
+        priv_enc = None if v3.priv_protocol == "NONE" else (encrypt(v3.priv_key) if v3.priv_key else old.get("priv_key_enc"))
+        if v3.priv_protocol != "NONE" and priv_enc and not auth_enc:
+            raise HTTPException(400, "SNMPv3 privacy (authPriv) needs an auth key as well")
+        d.snmp_v3 = {"username": v3.username, "auth_protocol": v3.auth_protocol, "priv_protocol": v3.priv_protocol,
+                     "auth_key_enc": auth_enc, "priv_key_enc": priv_enc}
+
+
+def _audit_detail(body: DeviceIn) -> dict:
+    """Never secrets: community, Redfish password and v3 keys are reported as 'replaced' only."""
+    detail = body.model_dump(exclude={"snmp_community", "redfish_password", "snmp_v3"})
+    for f in ("snmp_community", "redfish_password"):
+        if getattr(body, f):
+            detail[f] = "replaced"
+    if body.snmp_v3:
+        detail["snmp_v3"] = {"username": body.snmp_v3.username, "auth_protocol": body.snmp_v3.auth_protocol,
+                             "priv_protocol": body.snmp_v3.priv_protocol,
+                             "auth_key": "replaced" if body.snmp_v3.auth_key else "kept",
+                             "priv_key": "replaced" if body.snmp_v3.priv_key else "kept"}
+    return detail
 
 
 async def bump_site_config(db: AsyncSession, *site_ids: int) -> None:
@@ -83,8 +97,7 @@ async def create_device(body: DeviceIn, request: Request, user: User = Depends(r
         raise HTTPException(409, "A device with this IP already exists in the site")
     await bump_site_config(db, d.site_id)
     await audit.record(db, "device.create", user=user, target_type="device", target_id=d.id,
-                       detail=body.model_dump(exclude={"snmp_community", "redfish_password", "snmp_v3"}),
-                       request=request)
+                       detail=_audit_detail(body), request=request)
     return serialize.device(d)
 
 
@@ -102,8 +115,7 @@ async def update_device(device_id: int, body: DeviceIn, request: Request, user: 
         raise HTTPException(409, "A device with this IP already exists in the site")
     await bump_site_config(db, old_site, d.site_id)
     await audit.record(db, "device.update", user=user, target_type="device", target_id=d.id,
-                       detail=body.model_dump(exclude={"snmp_community", "redfish_password", "snmp_v3"}),
-                       request=request)
+                       detail=_audit_detail(body), request=request)
     return serialize.device(d)
 
 

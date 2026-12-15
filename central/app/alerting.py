@@ -157,6 +157,32 @@ class Engine:
                                 f"{dev.name} is responding again (status: {new}).", severity="info",
                                 device_id=dev.id)
 
+    # ---- hardware components (vendor profiles / Redfish) ----
+    async def on_components(self, db: AsyncSession, site: Site, dev: Device, newly: dict, recovered: dict) -> set:
+        """One alert per device and poll for newly failed/degraded components (rule cooldown per component),
+        one info alert for components that recovered after an alert. Returns the alerted fault keys."""
+        from .components import CRIT, describe
+
+        alerted: set = set()
+        for rule in await self.rules(db, "component_health", site.tenant_id):
+            fresh = {k: f for k, f in newly.items() if self._cooldown_ok(rule, (dev.id, k))}
+            if fresh:
+                items = sorted(fresh.values(), key=lambda f: f["health"] != CRIT)
+                lines = "\n".join(f"- {describe(f)}" for f in items)
+                first = describe(items[0]) + (f" (+{len(items) - 1} more)" if len(items) > 1 else "")
+                crit = any(f["health"] == CRIT for f in items)
+                await self.fire(db, rule, site, f"Hardware FAULT: {dev.name} - {first}",
+                                f"{dev.name} ({dev.ip}, {dev.vendor} {dev.model}) reports:\n{lines}\n\n"
+                                f"Device status: {dev.status_reason or dev.status}",
+                                severity=rule.severity if crit else "warning", device_id=dev.id)
+                alerted |= set(fresh)
+            back = [f for f in recovered.values() if f.get("alerted")]
+            if back:
+                names = ", ".join(f["label"] for f in back[:5]) + (f" (+{len(back) - 5} more)" if len(back) > 5 else "")
+                await self.fire(db, rule, site, f"Hardware RECOVERED: {dev.name} - {names}",
+                                f"{dev.name} ({dev.ip}): {names} back to OK.", severity="info", device_id=dev.id)
+        return alerted
+
     async def on_agent_offline(self, db: AsyncSession, site: Site, agent: Agent) -> None:
         for rule in await self.rules(db, "agent_offline", site.tenant_id):
             if self._cooldown_ok(rule, agent.id):

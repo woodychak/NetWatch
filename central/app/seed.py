@@ -93,6 +93,8 @@ async def seed(db: AsyncSession) -> None:
         AlertRule(name="Website down", rule_type="website_down", severity="critical", cooldown_seconds=0),
         AlertRule(name="SSL certificate expiring", rule_type="ssl_expiry", severity="warning",
                   cooldown_seconds=0),
+        AlertRule(name="Hardware component failure", rule_type="component_health", severity="critical",
+                  cooldown_seconds=3600),
     ]
     db.add_all(rules)
     await db.flush()
