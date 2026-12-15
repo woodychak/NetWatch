@@ -181,3 +181,31 @@ def test_runner_drops_report_when_central_is_old(tmp_path):
                                   "scan_request_id": "x"}})
     asyncio.run(r.run_once("scan now"))
     assert r.state["pending"] is None  # not retried forever
+
+
+def test_net_snmp_uses_the_shared_snmp_client(monkeypatch):
+    """Regression: discovery's SNMP probe goes through snmp_poller.Client (no private helpers)."""
+    from collector import snmp_poller
+    from collector.discovery import SNMP_OIDS
+
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, auth, target):
+            seen["community"] = str(auth.communityName)
+
+        async def get(self, oids):
+            seen["oids"] = oids
+            return {SNMP_OIDS["sys_name"]: "core-sw1", SNMP_OIDS["sys_object_id"]: "1.3.6.1.4.1.9.1.2694"}
+
+    monkeypatch.setattr(snmp_poller, "Client", FakeClient)
+    got = asyncio.run(Net().snmp("127.0.0.1", "s3cret"))
+    assert got == {"sys_name": "core-sw1", "sys_object_id": "1.3.6.1.4.1.9.1.2694"}
+    assert seen["community"] == "s3cret" and set(seen["oids"]) == set(SNMP_OIDS.values())
+
+    class Silent(FakeClient):
+        async def get(self, oids):
+            raise snmp_poller.sp.SnmpError("No SNMP response received before timeout")
+
+    monkeypatch.setattr(snmp_poller, "Client", Silent)
+    assert asyncio.run(Net().snmp("127.0.0.1", "s3cret")) is None

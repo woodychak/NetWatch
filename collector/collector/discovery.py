@@ -177,15 +177,17 @@ class Net:
         return None if not name or name == ip else name
 
     async def snmp(self, ip: str, community: str, timeout: float = 1.0) -> dict | None:
-        from pysnmp.hlapi.v3arch.asyncio import CommunityData, UdpTransportTarget
-
-        from .snmp_poller import _get
         try:
+            from pysnmp.hlapi.v3arch.asyncio import CommunityData, UdpTransportTarget
+
+            from .snmp_poller import Client
+
             target = await UdpTransportTarget.create((ip, 161), timeout=timeout, retries=0)
-            data, err = await _get(CommunityData(community, mpModel=1), target, SNMP_OIDS)
-        except Exception:  # noqa: BLE001 - SNMP is best effort
+            got = await Client(CommunityData(community, mpModel=1), target).get(list(SNMP_OIDS.values()))
+        except Exception:  # noqa: BLE001 - SNMP is best effort (timeout, no agent, wrong community)
             return None
-        if err or not data:
+        data = {k: got[oid] for k, oid in SNMP_OIDS.items() if oid in got}
+        if not data:
             return None
         return {k: (str(v)[:500] if v is not None else None) for k, v in data.items()}
 
