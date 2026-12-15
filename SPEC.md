@@ -142,3 +142,14 @@
 - **UI**：側欄 *Assets* 頁：列表、搜尋／篩選、排序、新增／編輯／刪除、詳細資料；保養 90 日內到期及已過期要醒目顯示。
 - **匯入／匯出**：CSV 匯出及匯入；Excel（.xlsx）匯出須跟隨目前篩選及 tenant 範圍，表頭清楚、日期為真正 Excel 日期（日期格式）、凍結表頭列、自動欄寬；.xlsx 匯入為可選。
 - **Migration**：只新增資料表，可安全套用於現有生產 Postgres，不丟資料。
+
+## 9. 自動發現設備（Discovery → 資產登記）
+
+> 2026-12 追加：由客戶端 collector 掃描 LAN，把找到的設備交給資產登記。
+
+- **中央設定（按 site）**：啟用、CIDR subnets、排程、可選 port 清單、可選 SNMP v2c community（加密儲存；永不以明文回傳給 viewer，永不寫入 log 或審計值；admin 只見遮罩並可更換）。經現有 `/agent/v1/config` 下發（bump `config_version`）。
+- **Collector**：按排程掃描：ICMP ping sweep 加 ARP 取 IP 及 MAC；以內置離線 OUI 資料查 MAC 廠商；反向 DNS；輕量 TCP 探測常用 port（22、23、80、443、445、3389、9100、8443 及設定的 port）及 SNMP UDP 161 以估計設備類型；SNMP v2c GET sysName、sysDescr、sysObjectID 及 ENTITY-MIB 型號／序號。須限速，每個 subnet 最大 /22，確保在客戶 LAN 上安全。結果經現有 mTLS agent 通道回報。支援中央「Scan now」。
+- **中央資料**：`discovered_devices`（site、ip、mac、hostname、vendor、估計類型、SNMP 資料、開放 port、first_seen、last_seen、狀態 pending/ignored/added、連結資產）。以 MAC 去重，否則用 IP + site。如配對到現有資產，更新 last_seen，並建議或套用 IP／hostname 變更，寫入審計記錄。
+- **UI**：*Assets* 下的「Discovery」分頁：列出發現的設備並可篩選；admin 動作：加入資產（預填表單及批次加入）、忽略、連結到現有資產；每個 site 的「Scan now」；site 設定內的 discovery 設定。viewer 只可唯讀查看自己 tenant。
+- **部署**：ARP 需要 layer-2 可見性：collector compose 範例改用 `network_mode: host`（或說明 `cap_add` 方案）；host 模式下不再有 514→5514 port mapping，須說明如何處理 514（host iptables REDIRECT 或設備改送 5514）。跨 VLAN／專線的 subnet 只有 IP、沒有 MAC（除非有 SNMP）。
+- **版本**：collector 0.5.0；migration 只可加法。

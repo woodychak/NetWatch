@@ -198,6 +198,36 @@ collector ◄── GET /agent/v1/config  "host_mappings": {version, entries:[{h
   - 審計：`asset.create`（`old: null, new`）、`asset.update`（每個改動欄位 `{old, new}`）、`asset.delete`（`old, new: null`）、`asset.import`（每項新增／更新）。
 - **UI**（`web/src/pages/Assets.tsx`）：側欄 *Assets*；搜尋（防抖）、篩選、可點擊排序的表頭、每頁 50；已過期（紅）／90 日內到期（橙）以徽章及列左邊色條標示；詳細資料視窗；新增／編輯表單（site／設備按 tenant 過濾）；Export CSV／Export Excel（跟隨目前篩選）；Import（CSV／.xlsx，先 Preview 再 Import）。
 
+### 3.10 自動發現設備（SPEC 第 9 節）
+
+```
+Settings → Sites → Network discovery ──► site_discovery（Postgres；community 以 Fernet 加密）
+   │ bump config_version；Scan now = 新的 scan_request_id
+collector ◄── GET /agent/v1/config  "discovery": {enabled, subnets, interval_minutes, ports, snmp_community, scan_request_id}
+   DiscoveryRunner（每 20 s 檢查：到期 或 新的 scan_request_id）→ Scanner
+      ping sweep（ICMP）→ 未回應者 TCP 443/80/22 → /proc/net/arp（MAC）→ OUI 廠商
+      → 每部存活主機：TCP 常用 port、反向 DNS、SNMP v2c GET（只在有設定 community 時）→ 估計類型
+   POST /agent/v1/discovery/results（mTLS；送出前先存 /data/discovery_state.json，成功才刪）
+central: 去重 → discovered_devices；配對資產 → last_seen + 建議／自動套用 → 審計
+```
+
+- **Collector**（`collector/collector/discovery.py`）：
+  - **ICMP**：先用非特權 ICMP datagram socket（需 `net.ipv4.ping_group_range` 包含 uid 10001；Docker bridge 預設已允許），否則 raw socket（需 CAP_NET_RAW），都不行則只用 TCP + ARP 判斷存活。
+  - **MAC**：讀 kernel ARP 表（`/proc/net/arp`，ping 後自動填入），不送 raw ARP 封包；只有與 collector 同一 layer-2 網段的主機才有 MAC。Docker bridge 模式下 ARP 表只有 docker 網絡 → 客戶端要 `network_mode: host`。
+  - **OUI**：`collector/collector/data/oui.tsv.gz`（IEEE MA-L registry，約 40,700 筆，離線）；locally administered MAC 標示為隨機／本地。
+  - **安全**：每個 subnet 最大 /22，每次最多 4,096 個位址；只接受 IPv4 LAN 範圍（拒絕 loopback／multicast／link-local）；同時最多 32 個主機、每秒最多 100 個探測（token bucket）；ping 逾時 1 s、TCP 0.5 s；SNMP 只用中央設定的 community（不會嘗試 public 等預設值）。
+  - **類型估計**：SNMP sysObjectID／sysDescr → port 9100 → MAC 廠商 → RDP／SMB／SSH+web → other（附原因）。
+  - **排程**：`interval_minutes`（0 = 只在 Scan now）；狀態（上次時間、上次 request id、未送出的結果）存於 `/data/discovery_state.json`，重啟不會重覆掃描。舊中央（無 `discovery` 區段或 results 回 404）= 不掃描／不重送。
+  - 「Scan now」經 config pull（約 15 秒內）而非 log-query long-poll：request id 存於 Postgres，中央重啟不會遺失，collector 離線時亦會在重連後執行。
+- **中央**（`routers/discovery.py`）：
+  - 新表 `site_discovery`（site 設定）、`discovered_devices`；`assets.last_seen`（migrate.py 加欄位）。
+  - `GET|PUT /api/sites/{id}/discovery`、`POST /api/sites/{id}/discovery/scan`、`DELETE /api/sites/{id}/discovery/devices`；`GET /api/discovery`（篩選 tenant／site／status／type／q，回傳各狀態數目）；`POST /api/discovery/{id}/ignore|restore|link|apply`、`POST /api/discovery/bulk-add`、`DELETE /api/discovery/{id}`；`POST /agent/v1/discovery/results`。
+  - Community：`snmp_community` 省略／null = 不變、"" = 清除、文字 = 更換；回應只有 `snmp_community_set`，admin 另有遮罩 `••••••••`；審計只記 `"replaced"`／`"cleared"`；只在 `/agent/v1/config`（mTLS）解密給該 site 的 collector。
+  - 去重：同一 tenant 內 MAC 相同 = 同一記錄；沒有 MAC 時用 site + IP（如該 IP 現屬另一 MAC 則新增記錄）。
+  - 配對資產：已連結的資產；否則 MAC 相同的資產；否則 IP 相同、沒有 MAC、同 site（或無 site）的資產 → 狀態 `added`。配對後更新 `assets.last_seen`；IP／hostname 不同（或資產沒有 MAC）時：`auto_update_assets` = 直接更新並寫 `asset.update`（`source: discovery`，使用者 `discovery:<collector>`），否則存為建議並寫 `discovery.suggest`；admin 可按「Apply changes」。
+  - Bulk add：每部 pending 設備建立一項資產（tag 為 `<prefix>0001`… 跳過已用），預填名稱、類型、廠商、型號、序號、IP、MAC、hostname、site；審計 `asset.create`（`source: discovery`）。
+- **UI**：*Assets → Discovery* 分頁（`DiscoveryView.tsx`），*Settings → Sites* 的 Network discovery（`DiscoverySettings.tsx`）。
+
 ## 4. RBAC
 
 | 功能 | admin (Zen IT) | viewer (客戶) |

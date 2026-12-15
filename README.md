@@ -58,6 +58,8 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **本地 log 保留期（collector 0.3.0）**：中央升級時自動加兩個 nullable 欄位（log：`schema migration: added column sites.local_log_retention_days` 及 `sites.local_log_max_rows`，只第一次）；既有 site 為 NULL = 沿用 collector 預設，行為不變。客戶端 collector 同樣 `docker compose pull && docker compose up -d`；未升級的 collector 照常運作，只是忽略中央設定（UI 顯示 *not reported (collector < 0.3.0)*）。
 
+**自動發現（collector 0.5.0）**：中央升級時自動建立 `site_discovery`、`discovered_devices` 表並加 `assets.last_seen`（log：`schema migration: added column assets.last_seen`，只第一次）；不動既有資料，預設所有 site 的 discovery 為關閉。要取得 MAC，客戶端 collector 須改用 host networking，見 §4.9「客戶端 collector 改用 host networking」。
+
 **資產登記**：中央升級時自動建立新表 `assets`（不改動既有資料），中央 image 新增 `openpyxl`，`up -d --build` 會重建；不涉及 collector。
 
 **Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
@@ -65,7 +67,7 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 61 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、Mailpit…）
+./scripts/smoke.sh   # 72 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、自動發現（掃描模擬 LAN）、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -206,6 +208,117 @@ API：`GET|POST /api/sites/{id}/hosts`、`PUT|DELETE /api/sites/{id}/hosts/{hid}
 
 ---
 
+### 4.8 自動發現設備（Assets → Discovery）
+
+1. *Settings → Sites* → 編輯 site → **Network discovery**：勾選 Enabled，填 subnets（CIDR，每行一個，每個最大 /22）、排程（Manual only／每小時…每週）、額外 TCP port、可選 SNMP v2c community（加密儲存，之後只顯示遮罩，可更換或清除），可選「自動更新已配對資產的 IP／hostname」→ **Save discovery settings**。
+2. 按 **Scan now**（或等排程）。Collector 約 15 秒內收到要求，掃描後回報。
+3. *Assets* → **Discovery** 分頁：Pending／In assets／Ignored；每行有 IP、MAC＋廠商、hostname、估計類型（及原因）、SNMP 名稱／型號／序號、開放 port。admin 可 **Add**（預填資產表單）、勾選多行 **Add N to assets**（自動 tag）、**Link** 到現有資產、**Ignore**／**Restore**、**Apply changes**（套用建議的 IP／hostname）。viewer 只可查看自己 tenant。
+
+掃描內容：ping sweep ＋ ARP（MAC）、MAC 廠商（內置 IEEE OUI 資料，離線）、反向 DNS、TCP 22／23／80／443／445／3389／9100／8443 ＋ 設定的 port、SNMP（只用設定的 community）。限速（每秒最多 100 個探測、同時 32 部主機），每次最多 4,096 個位址。
+
+**只有 IP、沒有 MAC 的情況**：MAC 來自 collector 的 ARP 表，只有與 collector **同一 VLAN／layer-2 網段**的設備才有。跨 VLAN（經路由器）、專線或 VPN 另一端的 subnet 只會有 IP、hostname、port（及 SNMP 資料，如設備有開 SNMP 並設定了 community）；去重改用 site + IP。
+
+本機示範（SG-DC1 掃描模擬網絡 `10.89.0.0/27`，SNMP community 為模擬器的 `public-sim`）：
+```bash
+TOKEN=$(curl -s localhost:8080/api/auth/login -H 'content-type: application/json' \
+  -d '{"email":"admin@netwatch.example.com","password":"Admin123!"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+curl -s -X PUT localhost:8080/api/sites/2/discovery -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"enabled":true,"subnets":["10.89.0.0/27"],"interval_minutes":0,"snmp_community":"public-sim"}'
+curl -s -X POST localhost:8080/api/sites/2/discovery/scan -H "Authorization: Bearer $TOKEN"
+docker compose logs -f collector-sg | grep discovery     # 約 15–30 秒後：discovery scan done: 10 live host(s) of 30
+```
+
+### 4.9 客戶端 collector 改用 host networking（discovery 需要）
+
+Collector 要讀到 LAN 設備的 MAC，必須與它們在同一 layer-2 網段。Docker 預設 bridge 網絡下，容器的 ARP 表只有 docker 網絡，所以客戶端 collector 要改用 `network_mode: host`。完整範例：`deploy/collector/docker-compose.yml`。
+
+**改動前**（bridge，典型寫法，port mapping 把 514 轉到 5514）：
+```yaml
+services:
+  collector:
+    image: ghcr.io/woodychak/netwatch-collector:latest
+    restart: unless-stopped
+    ports:
+      - "514:5514/udp"
+      - "514:5514/tcp"
+      - "6514:6514/tcp"
+    environment:
+      CENTRAL_URL: https://netwatch.example.com:8443
+      AGENT_NAME: collector-site1
+      CENTRAL_CA_CERT: /certs/ca.crt
+    volumes:
+      - ./certs:/certs:ro
+      - collector-data:/data
+volumes:
+  collector-data:
+```
+
+**改動後**（host networking；刪除整個 `ports:`，加 `network_mode: host`，其餘不變）：
+```yaml
+services:
+  collector:
+    image: ghcr.io/woodychak/netwatch-collector:latest
+    restart: unless-stopped
+    network_mode: host            # layer-2 visibility for discovery; listens on host 5514/udp+tcp, 6514/tcp
+    environment:
+      CENTRAL_URL: https://netwatch.example.com:8443
+      AGENT_NAME: collector-site1
+      CENTRAL_CA_CERT: /certs/ca.crt
+      SYSLOG_UDP_PORT: "5514"
+      SYSLOG_TCP_PORT: "5514"
+      SYSLOG_TLS_PORT: "6514"
+    volumes:
+      - ./certs:/certs:ro
+      - collector-data:/data      # keep the SAME volume name (and project directory): it holds the agent identity
+volumes:
+  collector-data:
+```
+**保持相同的 service、volume 名稱及目錄**（compose project 名稱），`/data` 內的 collector 憑證、緩衝及本地 log 才會保留；不要用 `down -v`。
+
+**Port 514 怎樣處理**：host 模式沒有 port mapping，collector 直接監聽 host 的 **5514/udp、5514/tcp、6514/tcp**（collector 本身拒絕使用 514）。6514（TLS）不用改。仍然送到 514 的設備有兩個做法：
+
+1. **設備改送 5514**（最簡單，可行的話首選）。
+2. **在 host 用 iptables 把 514 轉到 5514**（設備不用改）。**先加規則，再切換 compose**，避免中斷：
+   ```bash
+   # 從網絡進來的 syslog 514 → 5514（UDP 及 TCP）
+   sudo iptables -t nat -A PREROUTING -p udp --dport 514 -j REDIRECT --to-ports 5514
+   sudo iptables -t nat -A PREROUTING -p tcp --dport 514 -j REDIRECT --to-ports 5514
+   # 重開機後保留（Debian／Ubuntu）
+   sudo apt-get install -y iptables-persistent && sudo netfilter-persistent save
+   # 檢查／移除
+   sudo iptables -t nat -L PREROUTING -n --line-numbers
+   sudo iptables -t nat -D PREROUTING -p udp --dport 514 -j REDIRECT --to-ports 5514
+   sudo iptables -t nat -D PREROUTING -p tcp --dport 514 -j REDIRECT --to-ports 5514
+   ```
+   RHEL／Oracle Linux（firewalld）：
+   ```bash
+   sudo firewall-cmd --permanent --add-forward-port=port=514:proto=udp:toport=5514
+   sudo firewall-cmd --permanent --add-forward-port=port=514:proto=tcp:toport=5514
+   sudo firewall-cmd --permanent --add-port=5514/udp --add-port=5514/tcp --add-port=6514/tcp
+   sudo firewall-cmd --reload
+   ```
+   如 host 有 ufw：`sudo ufw allow 5514/udp && sudo ufw allow 5514/tcp && sudo ufw allow 6514/tcp`（REDIRECT 在 filter 之前發生，所以要開 5514，不是 514）。REDIRECT 只影響從網絡進來的封包，host 本身送到 127.0.0.1:514 的不會被轉。Host 上不能有其他程式佔用 5514／6514（例如設定了 imudp 的 rsyslog）。
+
+切換步驟：
+```bash
+cd /path/to/collector                     # 原來的目錄
+# (如用 iptables) 先加上面的 REDIRECT 規則
+docker compose pull
+docker compose up -d                      # 用新的 compose；容器會重建，/data volume 保留
+docker compose logs --tail 50 collector   # 應見：NetWatch collector 0.5.0 starting … syslog listening udp/5514 tcp/5514 / tls/6514
+logger -n <collector-host-ip> -P 514 -d "netwatch 514 redirect test"   # 由另一部機測試（util-linux logger, UDP）
+```
+
+**Ping 權限**：collector 以 uid 10001 執行，用非特權 ICMP socket。`sysctl net.ipv4.ping_group_range` 要包含 10001（Ubuntu／Debian 預設 `0 2147483647`）。如不包含：
+```bash
+echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/90-netwatch-ping.conf && sudo sysctl --system
+```
+不設也可以：collector 會改用 TCP 探測 ＋ ARP 判斷存活（log：`ICMP not permitted … using TCP and ARP`）。
+
+**不想用 host networking？** 保留 bridge 模式（及原有 port mapping）也可掃描：ping／TCP／反向 DNS／SNMP 經 Docker NAT 照常運作，但 **所有設備都沒有 MAC 及廠商**（容器的 ARP 表看不到 LAN）。`cap_add: [NET_RAW, NET_ADMIN]` 不會改變這點，只在 ICMP socket 被禁止時讓 raw ping 可用；真正要 layer-2 而不用 host 模式，只能用 macvlan 網絡（另外設定，不在本範例內）。
+
+---
+
 ## 5. 示範腳本（Demo）
 
 **設備離線告警**
@@ -260,4 +373,4 @@ cd web && npm install && npm run dev    # http://127.0.0.1:5173 ，API 代理到
 
 ## 8. 已知限制（MVP）
 
-見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 可在 *Logs* 頁即時查詢 collector（每次最多 500 行，collector 需在線）或在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。
+Discovery 不做主動 ARP 掃描（用 kernel ARP 表）、不支援 SNMP v3 discovery、不掃描 IPv6。見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 可在 *Logs* 頁即時查詢 collector（每次最多 500 行，collector 需在線）或在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。

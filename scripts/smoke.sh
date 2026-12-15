@@ -118,6 +118,40 @@ print(any('$AS_TAG' in z.read(n).decode() for n in z.namelist() if n.startswith(
 check "asset Excel export (.xlsx contains the asset)" '[ "$(xlsx_has_tag "$A")" = True ]'
 check "viewer Excel export is tenant-scoped" '[ "$(xlsx_has_tag "$V")" = False ]'
 check "asset deleted again" '[ "$(curl -s -o /dev/null -w %{http_code} -X DELETE $BASE/api/assets/$AS_ID -H "$A")" = 204 ]'
+# network discovery: collector-sg scans the simulated LAN (10.89.0.0/27, docker-internal only)
+DS_BODY='{"enabled":true,"subnets":["10.89.0.0/27"],"interval_minutes":0,"snmp_community":"public-sim"}'
+DS=$(curl -s -X PUT "$BASE/api/sites/2/discovery" -H "$A" -H 'content-type: application/json' -d "$DS_BODY")
+check "admin enables discovery on SG-DC1 (community masked, never returned)" \
+  '[ "$(echo "$DS" | json "d[\"snmp_community_set\"] and d[\"snmp_community_masked\"] == \"••••••••\"")" = True ] && ! echo "$DS" | grep -q public-sim'
+DS_BAD='{"enabled":true,"subnets":["10.0.0.0/21"]}'
+check "discovery subnet larger than /22 rejected" '[ "$(curl -s -o /dev/null -w %{http_code} -X PUT $BASE/api/sites/2/discovery -H "$A" -H content-type:application/json -d "$DS_BAD")" = 422 ]'
+check "viewer cannot read other tenant discovery settings" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/api/sites/2/discovery -H "$V")" = 404 ]'
+check "viewer cannot request a scan" '[ "$(curl -s -o /dev/null -w %{http_code} -X POST $BASE/api/sites/2/discovery/scan -H "$V")" = 403 ]'
+curl -s -X POST "$BASE/api/sites/2/discovery/scan" -H "$A" >/dev/null
+DS_PENDING=True
+for _ in $(seq 1 24); do  # config pull (≈15 s) + scan of 30 addresses
+  DS_PENDING=$(curl -s "$BASE/api/sites/2/discovery" -H "$A" | json 'd["scan_pending"]')
+  [ "$DS_PENDING" = False ] && break; sleep 5
+done
+check "scan now: collector-sg reported" '[ "$DS_PENDING" = False ]'
+DD=$(curl -s "$BASE/api/discovery?site_id=2&status=&limit=100" -H "$A")
+check "discovered live hosts with MACs ($(echo "$DD" | json 'd["total"]'))" \
+  '[ "$(echo "$DD" | json "d[\"total\"] >= 5 and sum(1 for x in d[\"items\"] if x[\"mac\"]) >= 5")" = True ]'
+check "SNMP discovery: FortiGate sim identified as firewall" \
+  '[ "$(echo "$DD" | json "[(x[\"snmp\"] or {}).get(\"sys_name\") + \"/\" + x[\"guessed_type\"] for x in d[\"items\"] if x[\"ip\"] == \"10.89.0.12\"][0]")" = hk-fw01/firewall ]'
+check "viewer cannot see other tenant discovered devices" '[ "$(curl -s "$BASE/api/discovery?site_id=2&status=" -H "$V" | json "d[\"total\"]")" = 0 ]'
+check "SNMP community not in collector / central logs" \
+  '[ "$(docker compose logs --since 10m collector-sg central-api 2>&1 | grep -c public-sim)" = 0 ]'
+DD_ID=$(echo "$DD" | json '[x["id"] for x in d["items"] if x["ip"] == "10.89.0.12"][0]')
+DD_TAG="SMOKEDISC$RANDOM-"
+DD_BULK="{\"ids\":[$DD_ID],\"tag_prefix\":\"$DD_TAG\"}"
+DD_ASSET=$(curl -s -X POST "$BASE/api/discovery/bulk-add" -H "$A" -H 'content-type: application/json' -d "$DD_BULK" | json 'd["created"][0]["asset_id"] if d.get("created") else ""')
+check "add discovered device to assets (bulk add)" '[ -n "$DD_ASSET" ] && [ "$(curl -s $BASE/api/assets/$DD_ASSET -H "$A" | json "d[\"asset_type\"]")" = firewall ]'
+# clean up: asset, discovered devices, discovery off (community cleared)
+curl -s -o /dev/null -X DELETE "$BASE/api/assets/$DD_ASSET" -H "$A"
+curl -s -o /dev/null -X DELETE "$BASE/api/sites/2/discovery/devices" -H "$A"
+DS_OFF='{"enabled":false,"subnets":[],"interval_minutes":1440,"snmp_community":""}'
+check "discovery switched off again" '[ "$(curl -s -X PUT $BASE/api/sites/2/discovery -H "$A" -H content-type:application/json -d "$DS_OFF" | json "d[\"enabled\"]")" = False ]'
 
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'

@@ -1,0 +1,34 @@
+# NetWatch site collector - example for a customer site (Linux host).
+#
+#   docker compose pull && docker compose up -d        (never "down -v": /data holds the identity + buffers)
+#
+# network_mode: host gives the collector layer-2 visibility of the LAN, which network discovery needs to
+# read MAC addresses from the ARP table. With host networking there are no port mappings: the collector
+# listens on the host's 5514/udp, 5514/tcp and 6514/tcp directly. Devices that can only send to 514 are
+# redirected on the host (iptables REDIRECT 514 -> 5514, see README "Collector on the customer site").
+services:
+  collector:
+    image: ghcr.io/woodychak/netwatch-collector:latest
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      CENTRAL_URL: https://netwatch.example.com:8443   # your central (mTLS agent port)
+      AGENT_NAME: collector-site1
+      ENROLLMENT_TOKEN: ${ENROLLMENT_TOKEN:-}          # only needed for the first start
+      CENTRAL_CA_CERT: /certs/ca.crt
+      SYSLOG_UDP_PORT: "5514"
+      SYSLOG_TCP_PORT: "5514"
+      SYSLOG_TLS_PORT: "6514"
+      SYSLOG_TLS_CERT: /certs/syslog.crt
+      SYSLOG_TLS_KEY: /certs/syslog.key
+      LOCAL_LOG_RETENTION_DAYS: 30                     # default; central can override per site
+      LOCAL_LOG_MAX_ROWS: 2000000
+    volumes:
+      - ./certs:/certs:ro
+      - collector-data:/data
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  collector-data:
