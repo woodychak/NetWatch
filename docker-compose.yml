@@ -177,6 +177,7 @@ services:
 
   sim-idrac:
     image: netwatch-simulator
+    sysctls: *sim-sysctls        # SNMP (IDRAC-MIB) on 161 + Redfish on 8000
     environment:
       DEVICE_PROFILE: idrac
       DEVICE_NAME: hk-esx01-idrac
@@ -206,6 +207,23 @@ services:
     volumes: *sim-volumes
     depends_on: [sim-cisco-sw]
     networks: { simnet: { ipv4_address: 10.89.0.14 } }
+    logging: *logging
+
+  sim-apc-ups:
+    image: netwatch-simulator
+    sysctls: *sim-sysctls
+    environment:
+      DEVICE_PROFILE: apc_ups
+      DEVICE_NAME: hk-ups01
+      DEVICE_MODEL: Smart-UPS SRT 3000
+      COLLECTOR_HOST: collector-hk
+      SYSLOG_PROTO: udp
+      SYSLOG_PORT: "5514"
+      LOG_EVERY_SECONDS: "30"
+      FAULT_EVERY_SECONDS: "0"   # on battery only via sim.ctl on-battery
+    volumes: *sim-volumes
+    depends_on: [sim-cisco-sw]
+    networks: { simnet: { ipv4_address: 10.89.0.15 } }
     logging: *logging
 
   sim-cisco-rtr:

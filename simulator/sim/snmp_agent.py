@@ -77,16 +77,26 @@ class SnmpAgent(asyncio.DatagramProtocol):
                 k, val = self.mib.next(tuple(o))
                 out.append((v2c.ObjectIdentifier(k), val) if k else (o, v2c.EndOfMibView("")))
         elif ver == api.SNMP_VERSION_2C and req_pdu.isSameTypeWith(p.GetBulkRequestPDU()):
+            # RFC 3416 4.2.3: non-repeaters first, then the repeaters interleaved row by row
+            non_rep = max(0, int(p.apiBulkPDU.get_non_repeaters(req_pdu)))
             max_rep = min(int(p.apiBulkPDU.get_max_repetitions(req_pdu)), 50)
-            for o, _ in p.apiPDU.get_varbinds(req_pdu):
-                cur = tuple(o)
-                for _ in range(max_rep):
-                    k, val = self.mib.next(cur)
+            vbs = [tuple(o) for o, _ in p.apiPDU.get_varbinds(req_pdu)]
+            for cur in vbs[:non_rep]:
+                k, val = self.mib.next(cur)
+                out.append((v2c.ObjectIdentifier(k), val) if k else (v2c.ObjectIdentifier(cur), v2c.EndOfMibView("")))
+            cursors = vbs[non_rep:]
+            ended = [False] * len(cursors)
+            for _ in range(max_rep):
+                if not cursors or all(ended) or len(out) > 400:
+                    break
+                for i, cur in enumerate(cursors):
+                    k, val = (None, None) if ended[i] else self.mib.next(cur)
                     if not k:
+                        ended[i] = True
                         out.append((v2c.ObjectIdentifier(cur), v2c.EndOfMibView("")))
-                        break
-                    out.append((v2c.ObjectIdentifier(k), val))
-                    cur = k
+                    else:
+                        out.append((v2c.ObjectIdentifier(k), val))
+                        cursors[i] = k
         else:
             p.apiPDU.set_error_status(rsp_pdu, 5)  # genErr
         p.apiPDU.set_varbinds(rsp_pdu, out)

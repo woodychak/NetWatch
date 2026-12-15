@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import random
+import time
 
 from aiohttp import web
 
@@ -47,6 +48,7 @@ async def main() -> None:
     # control API (container-local) + Redfish
     async def ctl_status(_):
         return web.json_response({"name": name, "profile": profile, "online": st.online, "psu_failed": st.psu_failed,
+                                  "disk_failed": st.disk_failed, "on_battery": st.on_battery,
                                   "if_down": sorted(st.if_down), "ha_primary": st.ha_primary,
                                   "syslog_sent": sender.sent})
 
@@ -64,9 +66,24 @@ async def main() -> None:
         asyncio.create_task(fault_now())
         return await ctl_status(r)
 
+    def toggle(attr: str, value: bool):
+        async def handler(r):
+            setattr(st, attr, value)
+            if attr == "on_battery" and value:
+                st.battery_started = time.time()
+            log.warning("%s set to %s via control API", attr, value)
+            return await ctl_status(r)
+        return handler
+
     ctl = web.Application()
     ctl.add_routes([web.get("/sim/status", ctl_status), web.post("/sim/offline", ctl_offline),
-                    web.post("/sim/online", ctl_online), web.post("/sim/fault", ctl_fault)])
+                    web.post("/sim/online", ctl_online), web.post("/sim/fault", ctl_fault),
+                    # deterministic component faults (no auto-recovery) for tests
+                    web.post("/sim/psu-fail", toggle("psu_failed", True)), web.post("/sim/psu-ok", toggle("psu_failed", False)),
+                    web.post("/sim/disk-fail", toggle("disk_failed", True)),
+                    web.post("/sim/disk-ok", toggle("disk_failed", False)),
+                    web.post("/sim/on-battery", toggle("on_battery", True)),
+                    web.post("/sim/on-mains", toggle("on_battery", False))])
     runners = []
     r = web.AppRunner(ctl)
     await r.setup()

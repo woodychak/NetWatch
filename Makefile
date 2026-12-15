@@ -16,7 +16,7 @@ logs:          ## follow central + collector logs
 	docker compose logs -f central-api collector-hk collector-sg
 
 sim-logs:      ## follow simulated device output
-	docker compose logs -f sim-cisco-sw sim-fortigate sim-idrac sim-ilo sim-cisco-rtr sim-xcc mock-web
+	docker compose logs -f sim-cisco-sw sim-fortigate sim-idrac sim-ilo sim-apc-ups sim-cisco-rtr sim-xcc mock-web
 
 test:          ## unit tests (run inside containers)
 	docker build -q --build-arg DEV=1 -t netwatch-central-test central >/dev/null

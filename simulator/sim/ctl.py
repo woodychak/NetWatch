@@ -4,6 +4,8 @@
     docker compose exec sim-idrac python -m sim.ctl offline       # stop answering SNMP/Redfish/syslog
     docker compose exec sim-idrac python -m sim.ctl online
     docker compose exec sim-idrac python -m sim.ctl status
+    docker compose exec sim-idrac python -m sim.ctl psu-fail      # psu-ok / disk-fail / disk-ok (stay until reset)
+    docker compose exec sim-apc-ups python -m sim.ctl on-battery  # on-mains
 """
 import json
 import sys

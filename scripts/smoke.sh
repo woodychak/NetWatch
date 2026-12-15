@@ -153,6 +153,78 @@ curl -s -o /dev/null -X DELETE "$BASE/api/sites/2/discovery/devices" -H "$A"
 DS_OFF='{"enabled":false,"subnets":[],"interval_minutes":1440,"snmp_community":""}'
 check "discovery switched off again" '[ "$(curl -s -X PUT $BASE/api/sites/2/discovery -H "$A" -H content-type:application/json -d "$DS_OFF" | json "d[\"enabled\"]")" = False ]'
 
+# vendor profiles: SNMP auto-detect (iDRAC + APC simulators), Redfish storage, component alerts, SNMPv3
+IDRAC_ID=$(echo "$DEV" | json '[x["id"] for x in d if x["name"]=="hk-esx01-idrac"][0]')
+IDRAC_ORIG=$(curl -s "$BASE/api/devices/$IDRAC_ID" -H "$A")
+dev_body() { echo "$1" | python3 -c "import sys,json; d=json.load(sys.stdin); o=json.loads(sys.argv[1]); keep=['site_id','name','ip','vendor','device_type','model','poll_snmp','snmp_version','snmp_port','poll_redfish','redfish_url','redfish_username','redfish_verify_tls']; b={k:d[k] for k in keep}; b.update(o); print(json.dumps(b))" "$2"; }
+IDRAC_SNMP=$(dev_body "$IDRAC_ORIG" '{"vendor":"auto","poll_snmp":true,"snmp_version":"2c","snmp_community":"public-sim"}')
+check "iDRAC: SNMP polling on with vendor auto (Redfish kept)" '[ "$(curl -s -X PUT $BASE/api/devices/$IDRAC_ID -H "$A" -H content-type:application/json -d "$IDRAC_SNMP" | json "d[\"vendor\"]+str(d[\"poll_redfish\"])")" = autoTrue ]'
+UPS_BODY='{"site_id":1,"name":"smoke-ups01","ip":"10.89.0.15","device_type":"other","model":"","poll_snmp":true,"snmp_version":"2c","snmp_port":161,"snmp_community":"public-sim"}'
+UPS_ID=$(curl -s -X POST "$BASE/api/devices" -H "$A" -H 'content-type: application/json' -d "$UPS_BODY" | json 'd.get("id","")')
+check "new device defaults to vendor auto" '[ "$(curl -s $BASE/api/devices/$UPS_ID -H "$A" | json "d[\"vendor\"]")" = auto ]'
+for _ in $(seq 1 30); do  # config pull (≈15 s) + one SNMP poll (30 s)
+  P=$(curl -s "$BASE/api/devices/$IDRAC_ID" -H "$A" | json 'd["metrics"].get("profile","")')
+  U=$(curl -s "$BASE/api/devices/$UPS_ID" -H "$A" | json 'd["metrics"].get("profile","")')
+  [ "$P" = dell_idrac ] && [ "$U" = apc ] && break; sleep 4
+done
+check "auto-detect: iDRAC simulator → Dell iDRAC profile" '[ "$P" = dell_idrac ]'
+check "auto-detect: UPS simulator → APC profile" '[ "$U" = apc ]'
+IM=$(curl -s "$BASE/api/devices/$IDRAC_ID" -H "$A")
+check "iDRAC SNMP: service tag, 2 PSUs, 6 fans, 4 disks, RAID 10 volume" \
+  '[ "$(echo "$IM" | json "bool(d[\"metrics\"][\"service_tag\"]) and len(d[\"metrics\"][\"psus\"])==2 and len(d[\"metrics\"][\"fans\"]) in (4,6) and len(d[\"metrics\"][\"disks\"])==4 and d[\"metrics\"][\"volumes\"][0][\"raid\"].startswith(\"RAID 10\")")" = True ]'
+for _ in $(seq 1 12); do
+  IM=$(curl -s "$BASE/api/devices/$IDRAC_ID" -H "$A")
+  [ "$(echo "$IM" | json "sorted(d[\"metrics\"].get(\"sources\",{}))")" = "['redfish', 'snmp']" ] && break; sleep 5
+done
+check "iDRAC: SNMP + Redfish merged (BIOS, BMC firmware, storage health)" \
+  '[ "$(echo "$IM" | json "sorted(d[\"metrics\"][\"sources\"])==[\"redfish\",\"snmp\"] and bool(d[\"metrics\"].get(\"bios_version\")) and d[\"metrics\"].get(\"storage_health\")==\"OK\"")" = True ]'
+UM=$(curl -s "$BASE/api/devices/$UPS_ID" -H "$A")
+check "APC UPS: battery 100%, on line, runtime + load reported" \
+  '[ "$(echo "$UM" | json "d[\"metrics\"][\"ups\"][\"battery_pct\"]==100 and not d[\"metrics\"][\"ups\"][\"on_battery\"] and d[\"metrics\"][\"ups\"][\"runtime_minutes\"]>0 and d[\"metrics\"][\"ups\"][\"load_pct\"]>0")" = True ]'
+CRULE=$(curl -s "$BASE/api/alert-rules" -H "$A" | python3 -c "import sys,json; r=[x for x in json.load(sys.stdin) if x['rule_type']=='component_health' and x['enabled']]; print(json.dumps(r[0]) if r else '')")
+check "component alert rule present (migration default)" '[ -n "$CRULE" ]'
+# the test must be repeatable: no cooldown while it runs (restored below), only alerts raised after this point
+rule_put() { echo "$CRULE" | python3 -c "import sys,json; r=json.load(sys.stdin); b={k:r[k] for k in ('tenant_id','name','rule_type','keyword','max_severity','severity','cooldown_seconds','enabled')}; b.update(json.loads(sys.argv[1])); print(json.dumps(b))" "$1"; }
+CRULE_ID=$(echo "$CRULE" | json 'd["id"]')
+curl -s -o /dev/null -X PUT "$BASE/api/alert-rules/$CRULE_ID" -H "$A" -H 'content-type: application/json' -d "$(rule_put '{"cooldown_seconds":0}')"
+ALERT_MARK=$(curl -s "$BASE/api/alerts?limit=1" -H "$A" | json 'd[0]["id"] if d else 0')
+# alerts after the mark: alerts_since <title prefix> <text that must appear in title or message>
+alerts_since() { curl -s "$BASE/api/alerts?limit=100" -H "$A" | python3 -c "import sys,json; print(sorted({e['severity'] for e in json.load(sys.stdin) if e['id']>$ALERT_MARK and e['title'].startswith(sys.argv[1]) and sys.argv[2] in e['title']+e['message']}))" "$1" "$2"; }
+docker compose exec -T sim-idrac python -m sim.ctl disk-fail >/dev/null
+docker compose exec -T sim-apc-ups python -m sim.ctl on-battery >/dev/null
+for _ in $(seq 1 25); do
+  FAULT=$(alerts_since "Hardware FAULT: hk-esx01-idrac" "Physical Disk 0:1:2")
+  UPSF=$(alerts_since "Hardware FAULT: smoke-ups01" "on battery")
+  UPS_ST=$(curl -s "$BASE/api/devices/$UPS_ID" -H "$A" | json 'd["status"]')
+  [ "$FAULT" = "['critical']" ] && [ "$UPSF" = "['warning']" ] && [ "$UPS_ST" = degraded ] && break; sleep 4
+done
+check "disk failure on iDRAC → Hardware FAULT alert (critical)" '[ "$FAULT" = "['"'"'critical'"'"']" ]'
+check "UPS on battery → warning alert + device degraded" '[ "$UPSF" = "['"'"'warning'"'"']" ] && [ "$UPS_ST" = degraded ]'
+check "iDRAC status degraded with fault list" \
+  '[ "$(curl -s $BASE/api/devices/$IDRAC_ID -H "$A" | json "d[\"status\"]==\"degraded\" and any(f[\"label\"]==\"Physical Disk 0:1:2\" for f in d[\"component_faults\"])")" = True ]'
+check "viewer (Acme) sees HK-DC1 hardware health" '[ "$(curl -s $BASE/api/devices/$IDRAC_ID -H "$V" | json "len(d[\"component_faults\"])>0")" = True ]'
+docker compose exec -T sim-idrac python -m sim.ctl disk-ok >/dev/null
+docker compose exec -T sim-apc-ups python -m sim.ctl on-mains >/dev/null
+REC="[]"
+for _ in $(seq 1 25); do
+  REC=$(alerts_since "Hardware RECOVERED: hk-esx01-idrac" "Physical Disk 0:1:2")
+  OPEN=$(curl -s "$BASE/api/devices/$IDRAC_ID" -H "$A" | json 'sum(1 for f in d["component_faults"] if "Disk" in f["label"])')
+  [ "$REC" = "['info']" ] && [ "$OPEN" = 0 ] && break; sleep 4
+done
+check "disk replaced → RECOVERED info alert, disk fault closed" '[ "$REC" = "['"'"'info'"'"']" ] && [ "$OPEN" = 0 ]'
+curl -s -o /dev/null -X PUT "$BASE/api/alert-rules/$CRULE_ID" -H "$A" -H 'content-type: application/json' -d "$(rule_put '{}')"
+V3_BODY='{"site_id":1,"name":"smoke-v3","ip":"10.89.0.99","vendor":"dell","poll_snmp":true,"snmp_version":"3","snmp_v3":{"username":"nw-ro","auth_protocol":"SHA256","auth_key":"SmokeAuth#123","priv_protocol":"AES","priv_key":"SmokePriv#456"}}'
+V3=$(curl -s -X POST "$BASE/api/devices" -H "$A" -H 'content-type: application/json' -d "$V3_BODY")
+V3_ID=$(echo "$V3" | json 'd.get("id","")')
+check "SNMPv3 SHA-256/AES saved; keys never returned" \
+  '[ "$(echo "$V3" | json "d[\"snmp_v3_auth_protocol\"]+d[\"snmp_v3_priv_protocol\"]+str(d[\"snmp_v3_auth_key_set\"])")" = SHA256AESTrue ] && ! (curl -s $BASE/api/devices -H "$A"; echo "$V3") | grep -q "Smoke\(Auth\|Priv\)"'
+check "SNMPv3 keys not in central logs" '[ "$(docker compose logs --since 10m central-api 2>&1 | grep -c "Smoke\(Auth\|Priv\)")" = 0 ]'
+# clean up: test devices, iDRAC back to its previous settings
+curl -s -o /dev/null -X DELETE "$BASE/api/devices/$V3_ID" -H "$A"
+curl -s -o /dev/null -X DELETE "$BASE/api/devices/$UPS_ID" -H "$A"
+IDRAC_BACK=$(dev_body "$IDRAC_ORIG" '{}')
+check "test devices removed, iDRAC settings restored" '[ "$(curl -s -X PUT $BASE/api/devices/$IDRAC_ID -H "$A" -H content-type:application/json -d "$IDRAC_BACK" | json "d[\"vendor\"]+str(d[\"poll_snmp\"])")" = "$(echo "$IDRAC_ORIG" | json "d[\"vendor\"]+str(d[\"poll_snmp\"])")" ] && [ "$(curl -s $BASE/api/devices -H "$A" | json "len(d)")" = 6 ]'
+
 check "CIDR search" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.0/24" -H "$A" | json "d[\"total\"]")" -gt 0 ]'
 check "viewer log search scoped (no SG-DC1 IPs)" '[ "$(curl -s "$BASE/api/logs?limit=1&ip=10.89.0.21" -H "$V" | json "d[\"total\"]")" = 0 ]'
 MARK="smoke-$RANDOM-$RANDOM"
