@@ -60,6 +60,8 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **自動發現（collector 0.5.0）**：中央升級時自動建立 `site_discovery`、`discovered_devices` 表並加 `assets.last_seen`（log：`schema migration: added column assets.last_seen`，只第一次）；不動既有資料，預設所有 site 的 discovery 為關閉。要取得 MAC，客戶端 collector 須改用 host networking，見 §4.9「客戶端 collector 改用 host networking」。
 
+**廠商 profile／硬件健康（collector 0.6.0）**：中央升級時自動加 `devices.component_state`（log：`schema migration: added column devices.component_state`，只第一次），並**在同一次**加入預設告警規則 *Hardware component failure*（`component_health`，critical，cooldown 1 小時；之後如刪除不會再加回）。既有設備的 vendor 值不變（新設備預設 `auto`）。客戶端 collector `docker compose pull && docker compose up -d` 後才有廠商 profile 及 Redfish storage；舊 collector 繼續送原本的指標，中央照常處理（只是沒有元件清單）。新 collector 配舊中央亦可：舊中央把 `auto` 以外的值照舊下發，新增的指標欄位只會被存起來。詳見 §4.10。
+
 **資產登記**：中央升級時自動建立新表 `assets`（不改動既有資料），中央 image 新增 `openpyxl`，`up -d --build` 會重建；不涉及 collector。
 
 **Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
@@ -67,7 +69,7 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 72 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、自動發現（掃描模擬 LAN）、Mailpit…）
+./scripts/smoke.sh   # 88 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、自動發現（掃描模擬 LAN）、廠商 profile 自動偵測（iDRAC／APC）＋硬件故障告警＋SNMPv3、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -95,8 +97,9 @@ make test            # 單元測試（central、collector 在容器內跑 pytest
 |---|---|---|---|
 | Acme Corp / HK-DC1（collector-hk） | `hk-core-sw01` Cisco Catalyst 9300 | 10.89.0.11 | SNMP v2c + syslog UDP |
 | | `hk-fw01` FortiGate 200F | 10.89.0.12 | SNMP v2c + syslog **TLS 6514** |
-| | `hk-esx01-idrac` Dell iDRAC9 | 10.89.0.13 | Redfish + syslog UDP (RFC 5424) |
+| | `hk-esx01-idrac` Dell iDRAC9 | 10.89.0.13 | Redfish + syslog UDP (RFC 5424)；亦有 SNMP（IDRAC-MIB，community `public-sim`，預設未啟用 polling） |
 | | `hk-esx02-ilo` HPE iLO 5 | 10.89.0.14 | Redfish + syslog **TCP** |
+| | `hk-ups01` APC Smart-UPS SRT 3000（**未在 inventory**，smoke 測試時暫時加入） | 10.89.0.15 | SNMP（PowerNet-MIB + UPS-MIB） |
 | Globex Ltd / SG-DC1（collector-sg） | `sg-edge-rtr01` Cisco ISR 4331 | 10.89.0.21 | SNMP v2c + syslog UDP |
 | | `sg-db01-xcc` Lenovo XCC | 10.89.0.22 | Redfish + syslog UDP |
 
@@ -305,7 +308,7 @@ cd /path/to/collector                     # 原來的目錄
 # (如用 iptables) 先加上面的 REDIRECT 規則
 docker compose pull
 docker compose up -d                      # 用新的 compose；容器會重建，/data volume 保留
-docker compose logs --tail 50 collector   # 應見：NetWatch collector 0.5.0 starting … syslog listening udp/5514 tcp/5514 / tls/6514
+docker compose logs --tail 50 collector   # 應見：NetWatch collector 0.6.0 starting … syslog listening udp/5514 tcp/5514 / tls/6514
 logger -n <collector-host-ip> -P 514 -d "netwatch 514 redirect test"   # 由另一部機測試（util-linux logger, UDP）
 ```
 
@@ -316,6 +319,75 @@ echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/90-netw
 不設也可以：collector 會改用 TCP 探測 ＋ ARP 判斷存活（log：`ICMP not permitted … using TCP and ARP`）。
 
 **不想用 host networking？** 保留 bridge 模式（及原有 port mapping）也可掃描：ping／TCP／反向 DNS／SNMP 經 Docker NAT 照常運作，但 **所有設備都沒有 MAC 及廠商**（容器的 ARP 表看不到 LAN）。`cap_add: [NET_RAW, NET_ADMIN]` 不會改變這點，只在 ICMP socket 被禁止時讓 raw ping 可用；真正要 layer-2 而不用 host 模式，只能用 macvlan 網絡（另外設定，不在本範例內）。
+
+### 4.10 硬件健康：SNMP／Redfish 廠商 profile
+
+設備的 **Vendor** 決定用哪個 SNMP profile（純量 OID＋表格 walk）。新設備預設 **Auto-detect**：collector 第一次 poll 時讀 `sysObjectID`（最長前綴）→ `sysDescr` → 特徵 OID（Synology／QNAP／APC／UPS-MIB／Printer-MIB）→ 都不中則用 *Generic*；結果按設備快取，`sysObjectID` 改變才重新偵測。亦可手動指定（覆蓋偵測）。所有 profile 都輸出同一套正規化欄位（`health`、`cpu_pct`、`mem_pct`、`storage[]`、`temperatures[]`、`fans[]`、`psus[]`、`voltages[]`、`disks[]`、`volumes[]`、`controllers[]`、`dimms[]`、`cpus[]`、`ups{}`、`supplies[]`、`ha_members[]`…，每個元件 `{name, health: OK|Warning|Critical|Unknown, …}`），所以中央及 UI 不需按廠商改動。
+
+| 廠商（Vendor 值） | 偵測（sysObjectID 前綴／其他） | SNMP 取得 | Redfish |
+|---|---|---|---|
+| Dell iDRAC（`dell`） | `1.3.6.1.4.1.674.10892.5` | 整體／storage 狀態、電源狀態、型號、service tag、iDRAC 韌體；PSU、風扇、溫度、電壓、DIMM、CPU、RAID controller、實體磁碟、虛擬磁碟（RAID level）— IDRAC-MIB-SMIv2 | ✔ |
+| HPE iLO／ProLiant（`hpe`） | `1.3.6.1.4.1.232` | 整體狀態、型號、序號；風扇、溫度、PSU（含瓦數）、Smart Array controller、實體磁碟、logical drive — CPQHLTH／CPQSINFO／CPQIDA | ✔（DMTF Storage，或 iLO 4/5 SmartStorage） |
+| Lenovo XCC／IBM IMM（`lenovo`／`ibm`） | `1.3.6.1.4.1.19046`、`1.3.6.1.4.1.2.3.51.3` | IMM-MIB：整體狀態、溫度、風扇、PSU；XCC 只取標準 MIB（ENTITY-SENSOR／HOST-RESOURCES）— **XCC 建議用 Redfish** | ✔ |
+| Supermicro BMC（`supermicro`，盡力） | `1.3.6.1.4.1.21317`、`10876` | 只有標準 MIB（ENTITY-SENSOR／ENTITY／HOST-RESOURCES）— **建議用 Redfish** | ✔（標準 Redfish） |
+| Cisco（`cisco`） | `1.3.6.1.4.1.9.` | CPU（1 分鐘平均）、記憶體、CISCO-ENVMON 溫度／風扇／PSU；沒有 ENVMON PSU 時用 CISCO-ENTITY-FRU-CONTROL；ENTITY-MIB 型號／序號／版本 | — |
+| Fortinet FortiGate（`fortinet`） | `1.3.6.1.4.1.12356.` | CPU、記憶體、log disk、sessions、版本、序號、HA 模式及成員同步狀態、硬件感應器（溫度／風扇／PSU／電壓，含 alarm） | — |
+| HPE Aruba／ProCurve（`aruba`） | `1.3.6.1.4.1.11.2.3.7.11`、`47196`、`14823` | ProCurve CPU、記憶體、hpicfSensor（風扇／PSU／溫度）；Aruba CX／ArubaOS 用標準 MIB | — |
+| Juniper（`juniper`） | `1.3.6.1.4.1.2636` | Routing Engine CPU／記憶體、jnxOperating 溫度、風扇、PEM／PSU、紅／黃 alarm、型號、序號 | — |
+| MikroTik（`mikrotik`） | `1.3.6.1.4.1.14988` | RouterOS 7 gauge（溫度、風扇、電壓）、RouterOS 6 溫度、序號、韌體；CPU／記憶體／儲存用 HOST-RESOURCES | — |
+| Ubiquiti UniFi／EdgeOS（`ubiquiti`） | `1.3.6.1.4.1.41112` 或 sysDescr（EdgeOS、UniFi、USW…） | HOST-RESOURCES＋UCD（CPU、記憶體、儲存）、ENTITY-SENSOR | — |
+| Palo Alto（`paloalto`） | `1.3.6.1.4.1.25461` | 版本、序號、sessions（數量／使用率）、HA 本機／對端狀態；CPU／感應器用標準 MIB | — |
+| Huawei（`huawei`） | `1.3.6.1.4.1.2011` | HUAWEI-ENTITY-EXTENT：CPU、記憶體、溫度、風扇狀態 | — |
+| Synology（`synology`） | `1.3.6.1.4.1.6574` 或特徵 OID | 系統／電源／風扇狀態、溫度、型號、序號、DSM 版本；每個磁碟（狀態、溫度）；RAID／volume（狀態、容量） | — |
+| QNAP（`qnap`） | `1.3.6.1.4.1.24681` 或特徵 OID | CPU、記憶體、系統溫度、型號、磁碟（SMART、溫度）、風扇 | — |
+| APC UPS（`apc`） | `1.3.6.1.4.1.318` | 電池 %、剩餘時間、負載、輸入／輸出電壓、on battery、電池狀態、需要更換電池、電池溫度（PowerNet-MIB，另有 UPS-MIB 後備） | — |
+| 其他 UPS（`ups`） | 特徵 OID（RFC 1628 UPS-MIB） | 電池 %、剩餘時間、輸出來源（on battery）、輸入／輸出電壓、負載、alarm 數 | — |
+| 打印機（`printer`） | HP／Brother／Canon／Kyocera／Ricoh／Xerox／Lexmark／Epson／Konica／Sharp 前綴或 Printer-MIB | 碳粉／耗材百分比（≤10 % Warning、0 % Critical；廢粉盒 ≥90 % Warning）、打印機狀態、序號 | — |
+| 通用（`other`） | 以上都不是 | HOST-RESOURCES（CPU、記憶體、檔案系統；Linux／Windows／ESXi）、ENTITY-SENSOR 後備、ENTITY-MIB 型號／序號 | — |
+
+**Redfish**（iDRAC、iLO、XCC 都適用）：每次 poll 取 system health、電源、CPU／記憶體健康 rollup、BIOS 版本、序號（Dell 另取 service tag＝`SKU`）、Thermal、Power（PSU、電壓）；每 2 分鐘取一次 Storage（controller、每個 drive、volume／RAID）及 BMC 韌體版本（`Managers`）。同一設備可同時用 SNMP 及 Redfish：中央合併兩者的指標，同一欄位兩邊都有時以 **SNMP 為準**（每次 poll 都更新），Redfish 補上 SNMP 沒有的欄位（BIOS、BMC 韌體、Redfish storage…），頁面不會兩邊來回跳；故障則按來源分別追蹤，設備狀態及「Hardware faults」列出所有來源的故障。
+
+**告警**：規則類型 *Hardware component failure / degraded*（`component_health`）。任何元件（PSU、風扇、溫度、電壓、磁碟、volume、controller、DIMM、CPU、UPS、耗材、HA 成員…）變成 Warning／Critical → 每部設備每次 poll **一封**電郵列出所有新故障（有 Critical 時用規則嚴重性，只有 Warning 時用 warning）；同一元件在 cooldown（預設 1 小時）內不重覆；已告警的元件回復 OK → 一封 *Hardware RECOVERED*（info）。**第一次 poll（新設備或剛升級）只記錄基準，不發告警**，避免升級後大量電郵；某個表格逾時沒回應時保留之前的故障狀態，不會誤報回復。設備狀態另顯示 *degraded* 及原因。
+
+**設備頁**：*Devices*（或 Dashboard 方塊）→ 點設備 → `/devices/<id>`：整體健康、CPU／記憶體／溫度／功耗、型號／序號／service tag／韌體／BIOS、未解決的硬件故障、PSU、風扇、溫度、電壓、RAID controller、實體磁碟、虛擬磁碟、記憶體／CPU、檔案系統、UPS、打印機耗材及最近 log。viewer 只見自己 tenant 的設備。
+
+**SNMP v3**：設備表單可選 auth protocol（SHA、SHA-256、MD5）及 privacy protocol（AES-128、DES、None = authNoPriv）；key 最少 8 個字元，只寫不讀（API 只回 `snmp_v3_auth_key_set`／`snmp_v3_priv_key_set`，審計只記 `"replaced"`），只經 mTLS 下發給該 site 的 collector。
+
+**本機示範**（iDRAC 模擬器有 SNMP＋Redfish；UPS 模擬器 10.89.0.15）：
+```bash
+# Devices → hk-esx01-idrac → Edit：Vendor = Auto-detect，勾 Poll via SNMP（v2c，community public-sim）→ Save
+# 約 15 秒（設定下發）＋30 秒（一次 poll）後設備頁顯示 "Auto → Dell iDRAC"、PSU／風扇／磁碟／RAID…
+docker compose exec sim-idrac python -m sim.ctl disk-fail     # Physical Disk 0:1:2 failed、VD degraded → Hardware FAULT 電郵
+docker compose exec sim-idrac python -m sim.ctl disk-ok       # → Hardware RECOVERED
+docker compose exec sim-idrac python -m sim.ctl psu-fail      # psu-ok
+docker compose exec sim-apc-ups python -m sim.ctl on-battery  # on-mains（UPS 要先加為設備：IP 10.89.0.15，vendor auto）
+```
+
+#### 為 NetWatch 建立唯讀 iDRAC 帳戶（Redfish 及 SNMP）
+
+只需要讀取權限：iDRAC 的 **Read Only** 角色（只有 *Login* 權限）已可讀取所有 Redfish GET 資源；iDRAC 的 SNMP agent 本身只支援 GET。
+
+網頁介面（iDRAC9）：*iDRAC Settings → Users → Local Users → Add*：使用者名稱（例如 `netwatch`）、強密碼、**User Role = Read Only**；如要 SNMP v3，在同一頁啟用 *SNMP v3*，Authentication = **SHA**，Privacy = **AES**。
+
+RACADM（例子用空置的 user slot 3；先用 `racadm get iDRAC.Users.3` 確認未被使用）：
+```bash
+racadm set iDRAC.Users.3.UserName netwatch
+racadm set iDRAC.Users.3.Password '<strong-password>'
+racadm set iDRAC.Users.3.Privilege 0x1              # 0x1 = Login only = Read Only
+racadm set iDRAC.Users.3.Enable 1
+# SNMP v3（可選；iDRAC 以該帳戶密碼作為 auth 及 privacy pass phrase）
+racadm set iDRAC.Users.3.SNMPv3Enable 1
+racadm set iDRAC.Users.3.SNMPv3AuthenticationType SHA
+racadm set iDRAC.Users.3.SNMPv3PrivacyType AES
+racadm set iDRAC.SNMP.AgentEnable 1
+racadm set iDRAC.SNMP.SNMPProtocol SNMPv3           # 只容許 v3；要用 v2c 則設 All 並改 iDRAC.SNMP.AgentCommunity
+```
+（屬性名稱以 iDRAC9 RACADM 為準；舊版 iDRAC7/8 介面名稱略有不同，請以 `racadm help iDRAC.Users` 核對。）
+
+NetWatch 設定：*Devices → Add device*：IP = iDRAC 管理 IP，Vendor = Auto-detect（或 Dell）；
+- **Redfish**：URL `https://<iDRAC IP>`、帳戶 `netwatch`／密碼；iDRAC 用自簽憑證時不勾 *Verify TLS*（或先把 iDRAC 憑證換成內部 CA 簽發）。
+- **SNMP v3**：version v3、username `netwatch`、Auth = SHA、Auth key = 該密碼、Privacy = AES、Privacy key = 同一密碼。
+- 防火牆：collector → iDRAC **TCP 443**（Redfish）及 **UDP 161**（SNMP）。建議兩者都開：Redfish 有 storage／BIOS 詳情，SNMP 較輕及有 RAID level、電壓等。
 
 ---
 
@@ -373,4 +445,4 @@ cd web && npm install && npm run dev    # http://127.0.0.1:5173 ，API 代理到
 
 ## 8. 已知限制（MVP）
 
-Discovery 不做主動 ARP 掃描（用 kernel ARP 表）、不支援 SNMP v3 discovery、不掃描 IPv6。見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 可在 *Logs* 頁即時查詢 collector（每次最多 500 行，collector 需在線）或在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。
+Discovery 不做主動 ARP 掃描（用 kernel ARP 表）、不支援 SNMP v3 discovery、不掃描 IPv6（設備 polling 支援 SNMP v3）。廠商 profile：Lenovo XCC 及 Supermicro 的 SNMP 只取標準 MIB（建議用 Redfish）；沒有 CPU／記憶體使用率、溫度等的門檻告警（只有元件 Warning／Critical 狀態告警）；SNMP poll 結果不存歷史（只保留最新一次）。見 `ARCHITECTURE.md` §8：未做 SNMP traps、IPMI、FortiGate REST、Teams webhook、HA、完整 DB migration 工具（現為啟動時加欄位 migration）。Local-only site 的 log 可在 *Logs* 頁即時查詢 collector（每次最多 500 行，collector 需在線）或在 collector 上以 CLI 搜尋。ClickHouse 預設會使用約 1–2 GB RAM 作快取。

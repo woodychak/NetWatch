@@ -153,3 +153,16 @@
 - **UI**：*Assets* 下的「Discovery」分頁：列出發現的設備並可篩選；admin 動作：加入資產（預填表單及批次加入）、忽略、連結到現有資產；每個 site 的「Scan now」；site 設定內的 discovery 設定。viewer 只可唯讀查看自己 tenant。
 - **部署**：ARP 需要 layer-2 可見性：collector compose 範例改用 `network_mode: host`（或說明 `cap_add` 方案）；host 模式下不再有 514→5514 port mapping，須說明如何處理 514（host iptables REDIRECT 或設備改送 5514）。跨 VLAN／專線的 subnet 只有 IP、沒有 MAC（除非有 SNMP）。
 - **版本**：collector 0.5.0；migration 只可加法。
+
+## 10. 廠商 profile 及硬件健康（SNMP／Redfish）
+
+> 2026-12 追加：例如以 SNMP 加入的 Dell PowerEdge R440 iDRAC 只見狀態／uptime／介面，因 SNMP polling 只有 Cisco、Fortinet OID，其他廠商落到 `hrProcessorLoad`（iDRAC 沒有）。
+
+- **SNMP profile**：每個廠商一個 profile（純量 OID＋表格 walk），以 `sysObjectID`（其次 sysDescr、特徵 OID）自動偵測。設備 vendor 下拉保留手動覆蓋並新增 `auto`（新設備預設 `auto`；既有設備保留原值）。只用已確認的 MIB OID，不確定的寧缺。
+- **Profile**：Dell iDRAC（IDRAC-MIB-SMIv2）、HPE iLO（CPQ MIBs）、Lenovo XCC／IMM、Supermicro（盡力）、Cisco（加 ENTITY-MIB／CISCO-ENVMON 環境、風扇、PSU）、FortiGate（擴充）、HPE Aruba／ProCurve、Juniper、MikroTik、Ubiquiti、Palo Alto、Huawei、Synology、QNAP、APC UPS（PowerNet＋UPS-MIB）、打印機（Printer-MIB 耗材）、通用 HOST-RESOURCES（Linux／Windows／ESXi）及 ENTITY-SENSOR 後備。
+- **正規化模型**：UI 可顯示整體健康、CPU／記憶體／儲存、溫度、風扇、PSU、磁碟／RAID、UPS 電池、打印機耗材；元件故障／降級的告警規則配合現有告警（cooldown，第一次 poll 不發大量告警）。
+- **Redfish**：加 Storage（drive、volume／RAID 健康）、記憶體及 CPU 健康、韌體／BIOS 版本、service tag／序號；iDRAC、iLO、XCC 皆適用。
+- **UI**：設備詳情頁顯示各健康／感應器區塊；設備表單 vendor 有 `auto` 及完整清單，SNMP v3 auth protocol（MD5／SHA／SHA256）及 priv protocol（DES／AES／NONE）選擇，前後端貫通，SNMP 憑證永不以明文回傳。
+- **模擬及測試**：最少 Dell iDRAC 及 APC UPS 模擬 profile；每個 profile 的解析、數值對應及 sysObjectID 自動偵測測試；擴充 smoke.sh。
+- **相容性**：migration 只可加法、對現有生產 Postgres 安全；舊 collector 配新中央、新 collector 配舊中央都要正常。collector 0.6.0。
+

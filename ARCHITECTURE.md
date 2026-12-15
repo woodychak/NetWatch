@@ -76,13 +76,13 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 
 ### 3.3 狀態 / 指標
 - Collector 從中央拉取設定（設備清單、SNMP/Redfish 參數），每 30 秒 polling。
-- SNMP：`sysUpTime`、`sysName`、CPU（Cisco `cpmCPUTotal5secRev` / FortiGate `fgSysCpuUsage`）、溫度、`ifOperStatus`。
-- Redfish：`/Systems/1`（PowerState、Status.Health）、`/Chassis/1/Thermal`、`/Chassis/1/Power`（PSU 狀態）。
+- SNMP：`sysUpTime`、`sysName`、`sysObjectID`、`ifOperStatus`，其餘按廠商 profile（§3.11）。
+- Redfish：System（PowerState、Health rollup、CPU／記憶體健康、BIOS、序號／service tag）、Chassis Thermal／Power（PSU、電壓），每 2 分鐘 Storage（controller、drive、volume）及 Manager 韌體（§3.11）。
 - 中央更新 device 狀態（`up` / `down` / `degraded` / `unknown`）及最新指標；狀態變化即推送 WebSocket，並觸發「設備離線」告警。
 - Collector 每 15 秒 heartbeat（版本、緩衝深度、uptime）；回應附 `config_version`，有變更即重新拉取設定（遠端設定下發）。超過 60 秒無 heartbeat → agent 標為 offline，其下設備標為 unknown。
 
 ### 3.4 告警及通知
-- 規則類型：`device_offline`（設備由 up 轉 down）、`keyword`（訊息包含關鍵字，可設最低嚴重性）、`agent_offline`。
+- 規則類型：`device_offline`（設備由 up 轉 down）、`keyword`（訊息包含關鍵字，可設最低嚴重性）、`agent_offline`、`website_down`、`ssl_expiry`、`component_health`（硬件元件 Warning／Critical，§3.11）。
 - 規則可為全域或限某 tenant；每條規則有 cooldown（預設 300 秒，同一規則＋設備不重覆發送）。
 - 收件人可設於 **tenant / site / rule** 三個層級，每層可多個地址；觸發時取聯集。
 - SMTP 設定頁（host、port、TLS 模式 none/starttls/ssl、帳號、密碼、寄件人）＋「發送測試電郵」。
@@ -228,6 +228,34 @@ central: 去重 → discovered_devices；配對資產 → last_seen + 建議／�
   - Bulk add：每部 pending 設備建立一項資產（tag 為 `<prefix>0001`… 跳過已用），預填名稱、類型、廠商、型號、序號、IP、MAC、hostname、site；審計 `asset.create`（`source: discovery`）。
 - **UI**：*Assets → Discovery* 分頁（`DiscoveryView.tsx`），*Settings → Sites* 的 Network discovery（`DiscoverySettings.tsx`）。
 
+### 3.11 廠商 profile 及硬件健康（SPEC 第 10 節）
+
+```
+collector snmp_poller.poll(dev)
+   GET sysDescr/sysObjectID/sysUpTime/sysName/ifNumber (+ 特徵 OID，只在未偵測時)
+   profile = snmp_profiles.profile_for(vendor, sysObjectID, sysDescr, probes)   ← 按設備快取
+   snmp_profiles.collect(client, profile)
+      modules：廠商 module + HOST-RESOURCES／ENTITY-SENSOR／ENTITY-MIB（fallback：只補空缺欄位）
+      純量：一次 GET（每 PDU 16 個 OID）；表格：多欄 GETBULK walk（RFC 3416 交錯排列，tooBig 時減半）
+      ENTITY-MIB 表 15 分鐘快取；每次 poll 時間預算 20 s；某表逾時 → 該區塊不出現（poll_warnings）
+   → metrics {source: "snmp", data: {正規化欄位, profile, profile_label, vendor_detected, …}}
+collector redfish_poller.poll(dev) → metrics {source: "redfish", data: {同一套欄位}}
+central status.process_metrics
+   components.merge_metrics()   ← devices.metrics，每個欄位屬一個來源（_owners）；兩邊都有的欄位 SNMP 優先，
+                                   Redfish 只補空缺；來源 15 分鐘無資料即移除其欄位
+   components.diff()            ← devices.component_state[source]：本次故障 vs 上次
+   status.evaluate(合併資料, 所有來源的故障) ← health、元件 Warning／Critical、電源、介面 → up／degraded
+   alerting.on_components()     ← component_health 規則
+```
+
+- **Profile**（`collector/collector/snmp_profiles.py`）：`Profile(key, label, vendor, modules, sys_oids, descr, probe)`；`Module(scalars, tables, parse, fallback, needs)`；`Table(base, cols, ttl)`。每個 OID 旁註明 MIB 物件名稱；只用已確認的 OID（Lenovo XCC、Supermicro 只用標準 MIB）。偵測：sysObjectID 最長前綴 → sysDescr regex → 特徵 OID（Synology modelName、QNAP modelName、APC upsBasicIdentModel、UPS-MIB upsIdentModel、hrPrinterStatus.1）→ generic。手動 vendor 限制候選 profile（例如 `dell` 一定用 iDRAC profile）。
+- **正規化欄位**：`health`、`power_state`、`model`、`serial`、`service_tag`、`firmware`、`bios_version`、`cpu_pct`、`mem_pct`、`mem_total_bytes`、`storage[]`（name、size_bytes、used_bytes、pct）、`temperatures[]`（c）、`fans[]`（rpm）、`psus[]`（watts、state）、`voltages[]`（volts）、`sensors[]`、`disks[]`（state、model、serial、size_bytes）、`volumes[]`（raid、state、size_bytes）、`controllers[]`、`dimms[]`、`cpus[]`、`memory_health`／`cpu_health`／`storage_health`、`ups{}`（battery_pct、runtime_minutes、load_pct、input_v、output_v、on_battery、battery_status、replace_battery、health）、`supplies[]`（level_pct、kind）、`printer_status`、`sessions`、`ha_mode`、`ha_members[]`；舊欄位（`cpu_pct`、`temp_c`、`if_*`、`uptime_seconds`…）不變。元件 health 只有 `OK`／`Warning`／`Critical`／`Unknown`。
+- **元件告警**（`central/app/components.py`、`alerting.on_components`）：故障 key = `<section>:<name>`，按來源分開存於 `devices.component_state`（JSON，可為 NULL）。NULL／該來源第一次 = 基準，不告警。新故障或升級（Warning→Critical）→ 每設備每次 poll 一個 alert event；cooldown 以（規則、設備、元件 key）計，所以 SNMP 及 Redfish 同時看到同一磁碟只發一次；只對已告警的元件發 RECOVERED。本次 poll 沒有某區塊（表格逾時）→ 保留該區塊之前的故障。
+- **SNMPv3**：`devices.snmp_v3` JSON（username、auth_protocol SHA／MD5／SHA256、priv_protocol AES／DES／NONE、`auth_key_enc`、`priv_key_enc` Fernet）；NONE 時刪除已存的 priv key；authPriv 必須有 auth key。collector：有 auth key → authNoPriv／authPriv（pysnmp `usmHMACSHAAuthProtocol`、`usmHMACMD5AuthProtocol`、`usmHMAC192SHA256AuthProtocol`；`usmAesCfb128Protocol`、`usmDESPrivProtocol`），否則 noAuthNoPriv。
+- **相容性**：vendor 欄位是字串，`auto` 不需 migration；舊 collector 對未知 vendor 用 `hrProcessorLoad`（與以前的 `other` 相同）。新 collector 只讀 config 既有欄位。中央只加 `devices.component_state` 欄位（第一次加欄位時同時插入預設 `component_health` 規則）。
+- **模擬器**：`sim-idrac` 同時有 IDRAC-MIB SNMP 及 Redfish（Storage／Managers／BIOS／SKU）；`sim-apc-ups`（10.89.0.15，PowerNet＋UPS-MIB）；Cisco 加 ENVMON／ENTITY；FortiGate 加 sysObjectID、感應器、HA 表。`sim.ctl psu-fail|psu-ok|disk-fail|disk-ok|on-battery|on-mains`。模擬 SNMP agent 的 GETBULK 已改為 RFC 3416 交錯次序。
+- **UI**：`/devices/:id`（`web/src/pages/DeviceDetail.tsx`）；Devices 表及 Dashboard 方塊連到此頁。
+
 ## 4. RBAC
 
 | 功能 | admin (Zen IT) | viewer (客戶) |
@@ -275,7 +303,8 @@ NetWatch/
 │   │   ├── pki.py              # CSR 簽發、fingerprint
 │   │   ├── clickhouse.py       # log 寫入/查詢、schema
 │   │   ├── realtime.py         # WebSocket hub
-│   │   ├── alerting.py         # 告警引擎（keyword / offline / cooldown）
+│   │   ├── alerting.py         # 告警引擎（keyword / offline / component / cooldown）
+│   │   ├── components.py       # 硬件元件故障、SNMP＋Redfish 指標合併、故障 diff
 │   │   ├── webmon.py           # URL 監測狀態機（down 門檻、recovered、SSL 提醒）
 │   │   ├── notify.py           # SMTP 發送、收件人解析、allowlist
 │   │   ├── audit.py, seed.py, jobs.py
@@ -295,7 +324,7 @@ NetWatch/
 │   │   ├── locallogs.py        # CLI：python -m collector.locallogs search|stats
 │   │   ├── syslog_parse.py     # RFC3164 / RFC5424 / octet-counting
 │   │   ├── syslog_server.py    # UDP/TCP/TLS listeners
-│   │   ├── snmp_poller.py, redfish_poller.py
+│   │   ├── snmp_poller.py, snmp_profiles.py, redfish_poller.py
 │   │   ├── url_checker.py      # 網站可用性 + SSL 到期檢查
 │   │   └── forwarder.py        # 批次上傳 + heartbeat + config pull
 │   └── tests/
