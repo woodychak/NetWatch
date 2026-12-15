@@ -10,6 +10,7 @@ from .buffer import Buffer
 from .config import VERSION, Config
 from .enroll import Identity, enroll
 from .forwarder import Central, Forwarder
+from .discovery import DiscoveryRunner
 from .hostmap import hostmap
 from .local_store import LocalLogStore, apply_retention
 from .logmode import LogRouter
@@ -65,8 +66,12 @@ async def main() -> None:
 
     pollers = Pollers(buffer, stats)
 
+    discovery = DiscoveryRunner(central, cfg.data_dir, stats)
+    discovery.apply_config(cached)
+
     def on_config(c: dict) -> None:
         retention(c)
+        discovery.apply_config(c)  # subnets / schedule / "scan now" from central
         # centrally managed hostname -> IP overrides; applied live, in-process only (never /etc/hosts)
         hostmap.apply(c.get("host_mappings"))
         hostmap.publish(stats)
@@ -92,7 +97,8 @@ async def main() -> None:
     tasks += [asyncio.create_task(fwd.upload_loop()), asyncio.create_task(fwd.heartbeat_loop()),
               asyncio.create_task(pollers.run()),
               # on-demand searches of the local store from the central UI (long-poll, outbound only)
-              asyncio.create_task(RemoteQueryWorker(central, store, stats).loop())]
+              asyncio.create_task(RemoteQueryWorker(central, store, stats).loop()),
+              asyncio.create_task(discovery.loop())]
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
