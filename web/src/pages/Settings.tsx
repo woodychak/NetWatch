@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { ErrorBox, Field, LogModeBadge, Modal, useData } from "../components/ui";
 import HostMappings, { HostMapStatus } from "./HostMappings";
+import DiscoverySettingsPanel from "./DiscoverySettings";
 import type { Site, Tenant } from "../types";
 
 interface Smtp { host: string; port: number; security: string; username: string; password_set: boolean; from_addr: string; enabled: boolean; allowed_hosts: string[] }
@@ -256,6 +257,7 @@ function SiteForm({ s, tenants, onClose, onSaved, onChanged }: { s: Partial<Site
         </div>
       )}
       {s.id && <HostMappings siteId={s.id} onChanged={onChanged} />}
+      {s.id && <DiscoverySettingsPanel siteId={s.id} />}
       {!s.id && <div className="field full seg-help">Host mappings can be added after the site is created.</div>}
     </FormShell>
   );

@@ -64,7 +64,26 @@ export interface Asset {
   asset_type: string; type_label: string; brand: string; model: string; serial_number: string; ip: string; mac: string;
   hostname: string; location: string; assigned_user: string; purchase_date: string | null; supplier: string; cost: number | null;
   warranty_expiry: string | null; warranty_state: "none" | "expired" | "expiring" | "ok"; warranty_days_left: number | null;
-  status: string; status_label: string; notes: string; created_at: string; updated_at: string;
+  status: string; status_label: string; notes: string; last_seen: string | null; created_at: string; updated_at: string;
 }
 export interface AssetList { total: number; items: Asset[]; limit: number; offset: number }
+export interface LastScan {
+  at: string; agent: string; reason: string; hosts_scanned: number; found: number; new: number; matched_assets: number;
+  applied: number; suggested: number; duration_s: number; icmp: string | null; errors: string[]; with_mac: number;
+}
+/** Per-site discovery settings. The SNMP community is never returned (admins get a mask). */
+export interface DiscoverySettings {
+  site_id: number; enabled: boolean; subnets: string[]; interval_minutes: number; ports: number[]; default_ports: number[];
+  max_prefix: number; auto_update_assets: boolean; snmp_community_set: boolean; snmp_community_masked?: string | null;
+  scan_requested_at: string | null; scan_pending: boolean; last_scan_at: string | null; last_scan: LastScan | null;
+}
+export type Change = { old: string; new: string };
+export interface DiscoveredDevice {
+  id: number; tenant_id: number; tenant_name: string; site_id: number; site_name: string; ip: string; mac: string | null;
+  hostname: string; vendor: string; guessed_type: string; guess_reason: string;
+  snmp: { sys_name: string | null; sys_descr: string | null; sys_object_id: string | null; model: string | null; serial: string | null } | null;
+  open_ports: number[]; alive_via: string; first_seen: string; last_seen: string; status: "pending" | "ignored" | "added";
+  asset_id: number | null; asset_tag: string | null; asset_name: string | null; suggestion: Record<string, Change> | null;
+}
+export interface DiscoveryList { total: number; counts: { pending: number; ignored: number; added: number }; items: DiscoveredDevice[] }
 

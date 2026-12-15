@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api, ApiError, download, getToken, qs } from "../api";
 import { useAuth } from "../auth";
 import { dt } from "../fmt";
 import { Empty, ErrorBox, Field, Modal, useData } from "../components/ui";
 import type { Asset, AssetList, Device, Site, Tenant } from "../types";
+import DiscoveryView from "./DiscoveryView";
 
-const TYPES: [string, string][] = [["server", "Server"], ["switch", "Switch"], ["firewall", "Firewall"], ["ap", "Access point"],
+export const TYPES: [string, string][] = [["server", "Server"], ["switch", "Switch"], ["firewall", "Firewall"], ["ap", "Access point"],
   ["nas", "NAS"], ["pc", "PC / laptop"], ["printer", "Printer"], ["ups", "UPS"], ["phone", "Phone"], ["other", "Other"]];
 const STATUSES: [string, string][] = [["in_use", "In use"], ["spare", "Spare"], ["repair", "Repair"], ["retired", "Retired"]];
 const WARRANTY: [string, string][] = [["expired", "Expired"], ["expiring", "Expiring ≤ 90 days"], ["ok", "Covered"], ["none", "No warranty date"]];
@@ -30,8 +32,34 @@ function StatusChip({ a }: { a: Asset }) {
   return <span className={`badge ${cls}`}>{a.status_label}</span>;
 }
 
+/** Assets page: the register, and the Discovery tab (devices found by the site collectors). */
 export default function Assets() {
   const { isAdmin } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "discovery" ? "discovery" : "register";
+  const tabs = (
+    <div className="seg page-tabs" role="tablist">
+      {([["register", "Register"], ["discovery", "Discovery"]] as const).map(([k, l]) => (
+        <button key={k} type="button" role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""}
+          onClick={() => setParams(k === "register" ? {} : { tab: k })}>{l}</button>
+      ))}
+    </div>
+  );
+  if (tab === "discovery") {
+    return (
+      <>
+        <div className="page-head">
+          <div><h1>Assets</h1><p>Devices found on customer LANs by the site collectors · add them to the register, link or ignore</p></div>
+        </div>
+        {tabs}
+        <DiscoveryView isAdmin={isAdmin} />
+      </>
+    );
+  }
+  return <Register isAdmin={isAdmin} tabs={tabs} />;
+}
+
+function Register({ isAdmin, tabs }: { isAdmin: boolean; tabs: ReactNode }) {
   const [f, setF] = useState<FilterState>(EMPTY_FILTERS);
   const [q, setQ] = useState("");  // search box, debounced into f.q
   const [sort, setSort] = useState<{ key: string; order: "asc" | "desc" }>({ key: "asset_tag", order: "asc" });
@@ -76,6 +104,7 @@ export default function Assets() {
           {isAdmin && <button onClick={() => setEdit({ tenant_id: Number(f.tenant_id) || tenants.data?.[0]?.id, asset_type: "server", status: "in_use" })}>Add asset</button>}
         </div>
       </div>
+      {tabs}
       <ErrorBox error={exportErr} />
       <div className="card">
         <div className="filters">
@@ -196,7 +225,7 @@ const TEXT_FIELDS: [keyof Asset, string, string?][] = [
   ["assigned_user", "Assigned user"], ["supplier", "Supplier"],
 ];
 
-function AssetForm({ a, tenants, sites, onClose, onSaved }: { a: Partial<Asset>; tenants: Tenant[]; sites: Site[]; onClose: () => void; onSaved: (a: Asset) => void }) {
+export function AssetForm({ a, tenants, sites, onClose, onSaved }: { a: Partial<Asset>; tenants: Tenant[]; sites: Site[]; onClose: () => void; onSaved: (a: Asset) => void }) {
   const [v, setV] = useState<Record<string, any>>({
     tenant_id: a.tenant_id ?? tenants[0]?.id, site_id: a.site_id ?? "", device_id: a.device_id ?? "", asset_tag: a.asset_tag ?? "",
     name: a.name ?? "", asset_type: a.asset_type ?? "other", status: a.status ?? "in_use", brand: a.brand ?? "", model: a.model ?? "",
