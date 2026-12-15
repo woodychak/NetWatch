@@ -90,7 +90,7 @@ def serialize(a: Asset, tenant_name: str | None = None, site_name: str | None = 
         "warranty_state": ws,
         "warranty_days_left": (a.warranty_expiry - today()).days if a.warranty_expiry else None,
         "status": a.status, "status_label": STATUS_LABELS.get(a.status), "notes": a.notes,
-        "created_at": a.created_at, "updated_at": a.updated_at,
+        "last_seen": a.last_seen, "created_at": a.created_at, "updated_at": a.updated_at,
     }
 
 

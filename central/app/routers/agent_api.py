@@ -17,7 +17,7 @@ from ..db import get_db
 from ..models import (Agent, AlertRule, Device, EnrollmentToken, Site, SiteHostMapping, Tenant, UrlMonitor,
                       utcnow)
 from ..realtime import hub
-from ..schemas import CollectorAlertsIn, EnrollIn, HeartbeatIn, IngestIn, LocalLogResultIn
+from ..schemas import CollectorAlertsIn, DiscoveryResultIn, EnrollIn, HeartbeatIn, IngestIn, LocalLogResultIn
 
 log = logging.getLogger("netwatch.agent_api")
 router = APIRouter(prefix="/agent/v1", tags=["agent"])
@@ -101,6 +101,10 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
                                                           UrlMonitor.enabled.is_(True)))).scalars().all()
     host_maps = (await db.execute(select(SiteHostMapping).where(SiteHostMapping.site_id == site.id)
                                   .order_by(SiteHostMapping.hostname))).scalars().all()
+    from .discovery import config_section
+    from ..models import SiteDiscovery
+
+    discovery_section = config_section(await db.get(SiteDiscovery, site.id))
     out_devices = []
     for d in devices:
         item = {"id": d.id, "name": d.name, "ip": d.ip, "vendor": d.vendor, "device_type": d.device_type}
@@ -136,6 +140,8 @@ async def config(agent: Agent = Depends(current_agent), db: AsyncSession = Depen
         # Older collectors ignore this key.
         "host_mappings": {"version": site.host_map_version or 0,
                           "entries": [{"hostname": m.hostname, "ip": m.ip} for m in host_maps]},
+        # LAN discovery (subnets, schedule, "scan now" id, SNMP community). Older collectors ignore it.
+        "discovery": discovery_section,
         "poll_interval_seconds": 30,
         "devices": out_devices,
         "url_monitors": [
@@ -197,3 +203,14 @@ async def log_query_result(query_id: str, body: LocalLogResultIn, agent: Agent =
     if not broker.submit(query_id, agent.id, body.model_dump()):
         raise HTTPException(410, "Query expired or unknown")
     return {"ok": True}
+
+
+@router.post("/discovery/results")
+async def discovery_results(body: DiscoveryResultIn, agent: Agent = Depends(current_agent),
+                            db: AsyncSession = Depends(get_db)):
+    """A finished LAN discovery scan from the site's collector."""
+    from .discovery import process_results
+
+    site = await db.get(Site, agent.site_id)
+    return await process_results(db, site, agent, body)
+

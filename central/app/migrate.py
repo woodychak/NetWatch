@@ -29,6 +29,8 @@ COLUMNS: list[tuple[str, str, str, list[str]]] = [
     ("sites", "local_log_max_rows", "BIGINT", []),
     # host mappings: the site_host_mappings table itself is new, so create_all creates it
     ("sites", "host_map_version", "INTEGER NOT NULL DEFAULT 0", []),
+    # discovery: the site_discovery / discovered_devices tables are new (create_all); assets gets last_seen
+    ("assets", "last_seen", "TIMESTAMP WITH TIME ZONE", []),
 ]
 
 

@@ -355,3 +355,124 @@ class AssetImportIn(BaseModel):
     tenant_id: int | None = None  # default tenant for rows without a Tenant column (required for admins then)
     dry_run: bool = False
 
+
+DISCOVERY_MIN_PREFIX = 22  # each subnet at most /22 (1024 addresses)
+
+
+class DiscoverySettingsIn(BaseModel):
+    """Per-site discovery settings. snmp_community: omitted / null = keep, "" = clear, text = replace.
+    The community is stored encrypted and never returned (admins only see that one is set)."""
+    enabled: bool = False
+    subnets: list[str] = Field(default_factory=list, max_length=16)
+    interval_minutes: int = Field(1440, ge=0, le=10080)   # 0 = only "Scan now"
+    ports: list[int] = Field(default_factory=list, max_length=32)
+    snmp_community: str | None = Field(None, max_length=64)
+    auto_update_assets: bool = False
+
+    @field_validator("subnets")
+    @classmethod
+    def _subnets(cls, v: list[str]) -> list[str]:
+        import ipaddress
+        out = []
+        for raw in v:
+            try:
+                net = ipaddress.ip_network(str(raw).strip(), strict=False)
+            except ValueError:
+                raise ValueError(f"{raw!r} is not a valid CIDR subnet (e.g. 192.168.1.0/24)") from None
+            if net.version != 4:
+                raise ValueError(f"{raw!r}: only IPv4 subnets can be scanned")
+            if net.prefixlen < DISCOVERY_MIN_PREFIX:
+                raise ValueError(f"{raw!r} is larger than /{DISCOVERY_MIN_PREFIX}; split it into /22 or smaller")
+            if net.is_loopback or net.is_multicast or net.is_unspecified or net.is_link_local or net.is_reserved:
+                raise ValueError(f"{raw!r} is not a scannable LAN range")
+            if str(net) not in out:
+                out.append(str(net))
+        return out
+
+    @field_validator("interval_minutes")
+    @classmethod
+    def _interval(cls, v: int) -> int:
+        if 0 < v < 15:
+            raise ValueError("interval must be 0 (manual only) or at least 15 minutes")
+        return v
+
+    @field_validator("ports")
+    @classmethod
+    def _ports(cls, v: list[int]) -> list[int]:
+        if any(not 0 < p < 65536 for p in v):
+            raise ValueError("ports must be between 1 and 65535")
+        return sorted(set(v))
+
+    @field_validator("snmp_community")
+    @classmethod
+    def _community(cls, v: str | None) -> str | None:
+        if v is not None and v != "" and (not v.isprintable() or v != v.strip()):
+            raise ValueError("community must be printable text without leading/trailing spaces")
+        return v
+
+
+class DiscoveredIn(BaseModel):
+    ip: str = Field(max_length=64)
+    mac: str | None = Field(None, max_length=32)
+    vendor: str | None = Field(None, max_length=200)
+    hostname: str | None = Field(None, max_length=253)
+    open_ports: list[int] = Field(default_factory=list, max_length=100)
+    snmp: dict | None = None
+    snmp_udp_161: bool = False
+    guessed_type: str = Field("other", max_length=16)
+    guess_reason: str = Field("", max_length=200)
+    alive_via: str = Field("", max_length=16)
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v: str) -> str:
+        from .assets import normalize_ip
+        out = normalize_ip(v)
+        if not out:
+            raise ValueError("ip is required")
+        return out
+
+    @field_validator("mac")
+    @classmethod
+    def _mac(cls, v: str | None) -> str | None:
+        from .assets import normalize_mac
+        return normalize_mac(v or "") or None
+
+    @field_validator("snmp")
+    @classmethod
+    def _snmp(cls, v: dict | None) -> dict | None:
+        if not v:
+            return None
+        keys = ("sys_name", "sys_descr", "sys_object_id", "model", "serial")
+        return {k: (str(v[k])[:500] if v.get(k) is not None else None) for k in keys}
+
+    @field_validator("guessed_type")
+    @classmethod
+    def _type(cls, v: str) -> str:
+        from .models import ASSET_TYPES
+        return v if v in ASSET_TYPES else "other"
+
+
+class DiscoveryResultIn(BaseModel):
+    """A finished scan, reported by the collector. Contains no credentials."""
+    scan_id: str = Field(max_length=64)
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_s: float = 0
+    subnets: list[str] = Field(default_factory=list, max_length=64)
+    hosts_scanned: int = 0
+    icmp: str | None = Field(None, max_length=16)
+    errors: list[str] = Field(default_factory=list, max_length=100)
+    reason: str = Field("", max_length=40)
+    scan_request_id: str | None = Field(None, max_length=64)
+    devices: list[DiscoveredIn] = Field(default_factory=list, max_length=4096)
+
+
+class DiscoveryBulkAddIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    tag_prefix: str = Field("DISC-", min_length=1, max_length=40)
+
+
+class DiscoveryLinkIn(BaseModel):
+    asset_id: int
+

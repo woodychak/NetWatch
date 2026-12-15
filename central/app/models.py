@@ -280,6 +280,51 @@ class Asset(Base):
     warranty_expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="in_use")     # ASSET_STATUSES
     notes: Mapped[str] = mapped_column(Text, default="")
+    # last time network discovery saw this asset (matched by MAC / IP); None = never
+    last_seen: Mapped[datetime | None] = mapped_column(TS, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow)
+
+
+class SiteDiscovery(Base):
+    """Per-site network discovery settings, delivered to the site's collector with its config."""
+    __tablename__ = "site_discovery"
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    subnets: Mapped[list] = mapped_column(JSON, default=list)            # ["10.0.0.0/24", ...] max /22 each
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=1440)  # 0 = only on "Scan now"
+    ports: Mapped[list] = mapped_column(JSON, default=list)              # extra TCP ports to probe
+    snmp_community_enc: Mapped[str | None] = mapped_column(Text, nullable=True)  # encrypted, never returned
+    auto_update_assets: Mapped[bool] = mapped_column(Boolean, default=False)    # apply IP/hostname changes
+    scan_request_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    scan_requested_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    last_scan_at: Mapped[datetime | None] = mapped_column(TS, nullable=True)
+    last_scan: Mapped[dict | None] = mapped_column(JSON, nullable=True)     # summary of the last report
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow, onupdate=utcnow)
+
+
+DISCOVERY_STATUSES = ("pending", "ignored", "added")
+
+
+class DiscoveredDevice(Base):
+    """A host found by a collector's network discovery. Deduplicated by MAC (per tenant), else site + IP."""
+    __tablename__ = "discovered_devices"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id", ondelete="CASCADE"), index=True)
+    ip: Mapped[str] = mapped_column(String(64))
+    mac: Mapped[str | None] = mapped_column(String(17), nullable=True, index=True)
+    hostname: Mapped[str] = mapped_column(String(253), default="")
+    vendor: Mapped[str] = mapped_column(String(200), default="")
+    guessed_type: Mapped[str] = mapped_column(String(16), default="other")
+    guess_reason: Mapped[str] = mapped_column(String(200), default="")
+    snmp: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    open_ports: Mapped[list] = mapped_column(JSON, default=list)
+    alive_via: Mapped[str] = mapped_column(String(16), default="")
+    first_seen: Mapped[datetime] = mapped_column(TS, default=utcnow)
+    last_seen: Mapped[datetime] = mapped_column(TS, default=utcnow)
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # DISCOVERY_STATUSES
+    asset_id: Mapped[int | None] = mapped_column(ForeignKey("assets.id", ondelete="SET NULL"), nullable=True)
+    # suggested changes for the linked asset, e.g. {"ip": {"old": .., "new": ..}}; None = in sync
+    suggestion: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
