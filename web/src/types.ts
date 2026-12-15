@@ -23,10 +23,17 @@ export interface Device {
   id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null;
   name: string; ip: string; vendor: string; device_type: string; model: string;
   poll_snmp: boolean; snmp_version: "2c" | "3"; snmp_port: number; snmp_community_set: boolean; snmp_v3_username: string | null;
+  snmp_v3_auth_protocol: "SHA" | "MD5" | "SHA256" | null; snmp_v3_priv_protocol: "AES" | "DES" | "NONE" | null;
+  snmp_v3_auth_key_set: boolean; snmp_v3_priv_key_set: boolean;
+  component_faults: ComponentFault[];
   poll_redfish: boolean; redfish_url: string | null; redfish_username: string | null; redfish_password_set: boolean; redfish_verify_tls: boolean;
   status: string; status_reason: string; status_changed_at: string | null; last_seen: string | null; last_poll: string | null;
   metrics: Record<string, any>;
 }
+/** Open hardware fault from a vendor profile / Redfish poll (see central/app/components.py). */
+export interface ComponentFault { key: string; source: string; label: string; health: string; detail: string | null; since: string | null }
+/** One normalised hardware component: PSU, fan, sensor, disk, volume, DIMM … */
+export interface Component { name: string; health?: string | null; state?: string; [k: string]: any }
 export interface Agent {
   id: number; site_id: number; site_name: string | null; tenant_name: string | null; name: string; hostname: string; version: string;
   status: string; last_heartbeat: string | null; buffer_depth: number; cert_fingerprint: string | null; cert_expires_at: string | null;

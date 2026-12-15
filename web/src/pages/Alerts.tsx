@@ -12,6 +12,7 @@ interface Recipient { id: number; scope: "tenant" | "site" | "rule"; scope_id: n
 const RULE_TYPES: Record<string, string> = {
   device_offline: "Device offline / recovered", keyword: "Log keyword", agent_offline: "Collector offline",
   website_down: "Website down / recovered", ssl_expiry: "SSL certificate expiry",
+  component_health: "Hardware component failure / degraded",
 };
 
 export default function Alerts() {

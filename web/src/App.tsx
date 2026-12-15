@@ -6,6 +6,7 @@ import Alerts from "./pages/Alerts";
 import Audit from "./pages/Audit";
 import Dashboard from "./pages/Dashboard";
 import Devices from "./pages/Devices";
+import DeviceDetailPage from "./pages/DeviceDetail";
 import Login from "./pages/Login";
 import Logs from "./pages/Logs";
 import Settings from "./pages/Settings";
@@ -62,6 +63,7 @@ function Shell() {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/devices" element={<Devices />} />
+            <Route path="/devices/:id" element={<DeviceDetailPage />} />
             <Route path="/websites" element={<Websites />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/alerts" element={<Alerts />} />

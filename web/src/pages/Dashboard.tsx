@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { ago, dt } from "../fmt";
 import { useLive } from "../live";
 import { Empty, SeverityTag, Stat, StatusBadge, useData, useTick } from "../components/ui";
 import type { AlertEvent, Device, LogRow, Monitor } from "../types";
-import { DeviceDetail } from "./Devices";
 
 interface Summary {
   devices: Record<string, number>; agents: Record<string, number>; websites: Record<string, number>;
@@ -19,7 +18,7 @@ export default function Dashboard() {
   const monitors = useData(() => api<Monitor[]>("/api/monitors"));
   const alerts = useData(() => api<AlertEvent[]>("/api/alerts?limit=8"));
   const [logs, setLogs] = useState<(LogRow & { _k: string })[]>([]);
-  const [selected, setSelected] = useState<Device | null>(null);
+  const nav = useNavigate();
 
   useData(async () => {
     const r = await api<{ items: LogRow[] }>("/api/logs?limit=25");
@@ -73,7 +72,7 @@ export default function Dashboard() {
             <h3>{site}</h3>
             <div className="tiles">
               {list.map((d) => (
-                <div key={d.id} className={`tile ${d.status}`} onClick={() => setSelected(d)}>
+                <div key={d.id} className={`tile ${d.status}`} onClick={() => nav(`/devices/${d.id}`)}>
                   <div className="tile-top"><span className="tile-name">{d.name}</span><StatusBadge status={d.status} title={d.status_reason} /></div>
                   <div className="tile-meta">{d.ip} · {d.model || d.vendor}</div>
                   <div className="tile-meta">
@@ -138,7 +137,6 @@ export default function Dashboard() {
           </tbody>
         </table></div>
       </div>
-      {selected && <DeviceDetail device={(devices.data || []).find((d) => d.id === selected.id) || selected} onClose={() => setSelected(null)} />}
     </>
   );
 }

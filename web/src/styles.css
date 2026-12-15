@@ -202,3 +202,17 @@ button.small { padding: 3px 8px; font-size: 12.5px; }
 .seg button { background: transparent; border: 0; color: var(--fg-2); padding: 6px 12px; border-radius: 6px; font-weight: 500; }
 .seg button.on { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgba(0,0,0,.12); font-weight: 600; }
 .seg-help { font-size: 12.5px; color: var(--fg-3); margin-top: 6px; }
+
+/* device detail: hardware sections + meters (value always printed next to the bar) */
+.hw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 16px; margin-top: 16px; }
+.hw-grid > .card { margin-top: 0; }
+.hw-grid > .card.wide { grid-column: 1 / -1; }  /* disk table: model + serial need the full row */
+.meter { height: 6px; border-radius: 3px; background: var(--muted-bg); overflow: hidden; min-width: 64px; }
+.meter > i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.meter.warning > i { background: var(--warning); } .meter.critical > i { background: var(--critical); }
+.meter-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 56px; gap: 10px; align-items: center; font-size: 13px; padding: 3px 0; }
+.meter-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.fault-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fault-list li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.back { font-size: 13px; color: var(--fg-3); }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }

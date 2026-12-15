@@ -1,11 +1,20 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { api, qs } from "../api";
 import { useAuth } from "../auth";
-import { ago, dt, duration } from "../fmt";
+import { ago } from "../fmt";
 import { useLive } from "../live";
-import { Empty, ErrorBox, Field, Modal, SeverityTag, StatusBadge, useData } from "../components/ui";
-import type { Device, LogRow, Site } from "../types";
+import { Empty, ErrorBox, Field, Modal, StatusBadge, useData } from "../components/ui";
+import type { Device, Site } from "../types";
+
+/** Device vendors = collector SNMP profiles. "auto" detects the profile from sysObjectID / sysDescr. */
+export const VENDOR_LABELS: Record<string, string> = {
+  auto: "Auto-detect (recommended)", dell: "Dell iDRAC / PowerEdge", hpe: "HPE iLO / ProLiant", lenovo: "Lenovo XCC / IMM",
+  ibm: "IBM IMM (Lenovo)", supermicro: "Supermicro BMC", cisco: "Cisco", fortinet: "Fortinet FortiGate",
+  aruba: "HPE Aruba / ProCurve", juniper: "Juniper", mikrotik: "MikroTik", ubiquiti: "Ubiquiti UniFi / EdgeOS",
+  paloalto: "Palo Alto Networks", huawei: "Huawei", synology: "Synology NAS", qnap: "QNAP NAS", apc: "APC UPS",
+  ups: "UPS (standard UPS-MIB)", printer: "Printer (Printer-MIB)", other: "Other / generic (HOST-RESOURCES)",
+};
 
 export default function Devices() {
   const { isAdmin } = useAuth();
@@ -14,7 +23,7 @@ export default function Devices() {
   const [q, setQ] = useState("");
   const sites = useData(() => api<Site[]>("/api/sites"));
   const devices = useData(() => api<Device[]>(`/api/devices${qs({ site_id: siteId, status })}`), [siteId, status]);
-  const [detail, setDetail] = useState<Device | null>(null);
+  const nav = useNavigate();
   const [edit, setEdit] = useState<Partial<Device> | null>(null);
   useLive("device_status", () => devices.reload());
   useLive("device_metrics", (d: { id: number; metrics: any; status: string; last_poll: string }) =>
@@ -25,7 +34,7 @@ export default function Devices() {
     <>
       <div className="page-head">
         <div><h1>Devices</h1><p>Tenant → Site → Device inventory with live status</p></div>
-        {isAdmin && <button onClick={() => setEdit({ site_id: sites.data?.[0]?.id, poll_snmp: true, snmp_version: "2c", snmp_port: 161, vendor: "cisco", device_type: "switch" })}>Add device</button>}
+        {isAdmin && <button onClick={() => setEdit({ site_id: sites.data?.[0]?.id, poll_snmp: true, snmp_version: "2c", snmp_port: 161, vendor: "auto", device_type: "switch" })}>Add device</button>}
       </div>
       <div className="card">
         <div className="filters">
@@ -43,11 +52,11 @@ export default function Devices() {
           <thead><tr><th>Device</th><th>Status</th><th>Tenant / Site</th><th>Type</th><th>Polling</th><th>Key metrics</th><th>Last poll</th>{isAdmin && <th />}</tr></thead>
           <tbody>
             {rows.map((d) => (
-              <tr key={d.id} className="click" onClick={() => setDetail(d)}>
+              <tr key={d.id} className="click" onClick={() => nav(`/devices/${d.id}`)}>
                 <td><b>{d.name}</b><div className="muted mono">{d.ip}</div></td>
                 <td><StatusBadge status={d.status} title={d.status_reason} />{d.status_reason && <div className="muted" style={{ fontSize: 12, maxWidth: 220 }}>{d.status_reason}</div>}</td>
                 <td>{d.tenant_name}<div className="muted">{d.site_name}</div></td>
-                <td>{d.vendor} {d.device_type}<div className="muted">{d.model}</div></td>
+                <td>{d.vendor === "auto" ? (d.metrics?.profile_label || "auto") : d.vendor} {d.device_type}<div className="muted">{d.model}</div></td>
                 <td>{d.poll_snmp && <span className="chip">SNMP v{d.snmp_version}</span>} {d.poll_redfish && <span className="chip">Redfish</span>}</td>
                 <td className="nowrap">{metricSummary(d)}</td>
                 <td className="nowrap">{ago(d.last_poll)}</td>
@@ -58,7 +67,6 @@ export default function Devices() {
         </table></div>
         {!devices.loading && rows.length === 0 && <Empty>No devices match</Empty>}
       </div>
-      {detail && <DeviceDetail device={(devices.data || []).find((d) => d.id === detail.id) || detail} onClose={() => setDetail(null)} />}
       {edit && <DeviceForm device={edit} sites={sites.data || []} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); devices.reload(); }} />}
     </>
   );
@@ -72,53 +80,17 @@ function metricSummary(d: Device) {
   if (m.if_total) parts.push(`${m.if_total - (m.if_down || 0)}/${m.if_total} if up`);
   if (m.power_watts !== undefined) parts.push(`${m.power_watts} W`);
   if (m.sessions !== undefined) parts.push(`${m.sessions} sess`);
+  if (m.ups?.battery_pct !== undefined) parts.push(`battery ${m.ups.battery_pct}%${m.ups.on_battery ? " (on battery)" : ""}`);
+  const faults = (d.component_faults || []).length;
+  if (faults) parts.push(`${faults} hw fault${faults > 1 ? "s" : ""}`);
   return parts.join(" · ") || "—";
 }
 
-export function DeviceDetail({ device: d, onClose }: { device: Device; onClose: () => void }) {
-  const logs = useData(() => api<{ items: LogRow[] }>(`/api/logs${qs({ device_id: d.id, limit: 15 })}`), [d.id]);
-  const m = d.metrics || {};
-  return (
-    <Modal title={d.name} onClose={onClose} wide>
-      <div className="grid-2">
-        <dl className="kv">
-          <dt>Status</dt><dd><StatusBadge status={d.status} /> {d.status_reason}</dd>
-          <dt>Since</dt><dd>{d.status_changed_at ? `${dt(d.status_changed_at)} (${ago(d.status_changed_at)})` : "—"}</dd>
-          <dt>IP</dt><dd className="mono">{d.ip}</dd>
-          <dt>Tenant / site</dt><dd>{d.tenant_name} / {d.site_name}</dd>
-          <dt>Vendor / model</dt><dd>{d.vendor} · {d.model}</dd>
-          <dt>Last poll</dt><dd>{dt(d.last_poll)}</dd>
-          <dt>Last seen</dt><dd>{dt(d.last_seen)}</dd>
-        </dl>
-        <dl className="kv">
-          {m.sys_descr && <><dt>sysDescr</dt><dd>{m.sys_descr}</dd></>}
-          {m.uptime_seconds !== undefined && <><dt>Uptime</dt><dd>{duration(m.uptime_seconds)}</dd></>}
-          {m.cpu_pct !== undefined && <><dt>CPU</dt><dd>{m.cpu_pct}%</dd></>}
-          {m.mem_pct !== undefined && <><dt>Memory</dt><dd>{m.mem_pct}%</dd></>}
-          {m.temp_c !== undefined && <><dt>Temperature</dt><dd>{m.temp_c} °C</dd></>}
-          {m.sessions !== undefined && <><dt>Sessions</dt><dd>{m.sessions}</dd></>}
-          {m.ha_mode && <><dt>HA mode</dt><dd>{m.ha_mode}</dd></>}
-          {m.if_total !== undefined && <><dt>Interfaces</dt><dd>{m.if_total - m.if_down} up / {m.if_down} down{m.if_down_names?.length ? `: ${m.if_down_names.join(", ")}` : ""}</dd></>}
-          {m.health && <><dt>Health</dt><dd>{m.health} · power {m.power_state}</dd></>}
-          {m.serial && <><dt>Serial</dt><dd className="mono">{m.serial}</dd></>}
-          {m.power_watts !== undefined && <><dt>Power draw</dt><dd>{m.power_watts} W</dd></>}
-          {m.psus && <><dt>PSUs</dt><dd>{m.psus.map((p: any) => <div key={p.name}>{p.name}: <StatusBadge status={p.health === "OK" ? "up" : "down"} title={p.state} /> {p.health}</div>)}</dd></>}
-          {m.temperatures && <><dt>Sensors</dt><dd>{m.temperatures.map((t: any) => `${t.name} ${t.c}°C`).join(" · ")}</dd></>}
-        </dl>
-      </div>
-      <div className="card-head mt"><h2>Recent logs</h2><Link to={`/logs?device_id=${d.id}`} onClick={onClose}>Search all →</Link></div>
-      <div className="table-wrap"><table><tbody>
-        {(logs.data?.items || []).map((l, i) => (
-          <tr key={i}><td className="nowrap mono">{dt(l.ts)}</td><td><SeverityTag sev={l.severity} name={l.severity_name} /></td><td className="msg">{l.message}</td></tr>
-        ))}
-      </tbody></table></div>
-      {logs.data?.items.length === 0 && <Empty>No logs in the last 24 h</Empty>}
-    </Modal>
-  );
-}
-
-function DeviceForm({ device, sites, onClose, onSaved }: { device: Partial<Device>; sites: Site[]; onClose: () => void; onSaved: () => void }) {
-  const [f, setF] = useState<any>({ ...device, snmp_community: "", redfish_password: "", v3_user: device.snmp_v3_username || "", v3_auth: "", v3_priv: "" });
+export function DeviceForm({ device, sites, onClose, onSaved }: { device: Partial<Device>; sites: Site[]; onClose: () => void; onSaved: (deleted?: boolean) => void }) {
+  const [f, setF] = useState<any>({
+    ...device, snmp_community: "", redfish_password: "", v3_user: device.snmp_v3_username || "", v3_auth: "", v3_priv: "",
+    v3_auth_proto: device.snmp_v3_auth_protocol || "SHA", v3_priv_proto: device.snmp_v3_priv_protocol || "AES",
+  });
   const [error, setError] = useState<unknown>(null);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value });
   const save = async () => {
@@ -130,14 +102,18 @@ function DeviceForm({ device, sites, onClose, onSaved }: { device: Partial<Devic
         poll_redfish: !!f.poll_redfish, redfish_url: f.redfish_url || null, redfish_username: f.redfish_username || null,
         redfish_password: f.redfish_password ? f.redfish_password : null, redfish_verify_tls: !!f.redfish_verify_tls,
       };
-      if (f.snmp_version === "3" && f.v3_user) body.snmp_v3 = { username: f.v3_user, auth_key: f.v3_auth || null, priv_key: f.v3_priv || null };
+      if (f.snmp_version === "3" && f.v3_user) {
+        // keys are write-only: blank = keep the stored key
+        body.snmp_v3 = { username: f.v3_user, auth_protocol: f.v3_auth_proto, auth_key: f.v3_auth || null,
+          priv_protocol: f.v3_priv_proto, priv_key: f.v3_priv_proto === "NONE" ? null : f.v3_priv || null };
+      }
       await api(device.id ? `/api/devices/${device.id}` : "/api/devices", { method: device.id ? "PUT" : "POST", body });
       onSaved();
     } catch (e) { setError(e); }
   };
   const del = async () => {
     if (!confirm(`Delete device ${device.name}?`)) return;
-    try { await api(`/api/devices/${device.id}`, { method: "DELETE" }); onSaved(); } catch (e) { setError(e); }
+    try { await api(`/api/devices/${device.id}`, { method: "DELETE" }); onSaved(true); } catch (e) { setError(e); }
   };
   return (
     <Modal title={device.id ? `Edit ${device.name}` : "Add device"} onClose={onClose}>
@@ -146,7 +122,11 @@ function DeviceForm({ device, sites, onClose, onSaved }: { device: Partial<Devic
         <Field label="Name"><input value={f.name || ""} onChange={set("name")} /></Field>
         <Field label="IP address"><input value={f.ip || ""} onChange={set("ip")} placeholder="10.89.0.50" /></Field>
         <Field label="Model"><input value={f.model || ""} onChange={set("model")} /></Field>
-        <Field label="Vendor"><select value={f.vendor} onChange={set("vendor")}>{["cisco", "fortinet", "dell", "hpe", "lenovo", "ibm", "other"].map((v) => <option key={v}>{v}</option>)}</select></Field>
+        <Field label="Vendor / SNMP profile" hint={f.vendor === "auto" ? "Detected from sysObjectID on the first poll" : undefined}>
+          <select value={f.vendor || "auto"} onChange={set("vendor")}>
+            {Object.entries(VENDOR_LABELS).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            {f.vendor && !VENDOR_LABELS[f.vendor] && <option value={f.vendor}>{f.vendor}</option>}
+          </select></Field>
         <Field label="Type"><select value={f.device_type} onChange={set("device_type")}>{["switch", "router", "firewall", "server", "other"].map((v) => <option key={v}>{v}</option>)}</select></Field>
         <label className="field check full"><input type="checkbox" checked={!!f.poll_snmp} onChange={set("poll_snmp")} /> Poll via SNMP</label>
         {f.poll_snmp && <>
@@ -155,9 +135,17 @@ function DeviceForm({ device, sites, onClose, onSaved }: { device: Partial<Devic
           {f.snmp_version === "2c" ? (
             <Field label="Community" hint={device.snmp_community_set ? "Leave blank to keep current" : undefined}><input type="password" value={f.snmp_community} onChange={set("snmp_community")} /></Field>
           ) : <>
-            <Field label="v3 username"><input value={f.v3_user} onChange={set("v3_user")} /></Field>
-            <Field label="Auth key (SHA)"><input type="password" value={f.v3_auth} onChange={set("v3_auth")} /></Field>
-            <Field label="Priv key (AES)"><input type="password" value={f.v3_priv} onChange={set("v3_priv")} /></Field>
+            <Field label="v3 username"><input value={f.v3_user} onChange={set("v3_user")} autoComplete="off" /></Field>
+            <Field label="Auth protocol"><select value={f.v3_auth_proto} onChange={set("v3_auth_proto")}>
+              <option value="SHA">SHA (SHA-1)</option><option value="SHA256">SHA-256</option><option value="MD5">MD5</option>
+            </select></Field>
+            <Field label="Auth key" hint={device.snmp_v3_auth_key_set ? "Leave blank to keep current" : "At least 8 characters"}>
+              <input type="password" autoComplete="new-password" value={f.v3_auth} onChange={set("v3_auth")} /></Field>
+            <Field label="Privacy protocol"><select value={f.v3_priv_proto} onChange={set("v3_priv_proto")}>
+              <option value="AES">AES-128</option><option value="DES">DES</option><option value="NONE">None (authNoPriv)</option>
+            </select></Field>
+            {f.v3_priv_proto !== "NONE" && <Field label="Privacy key" hint={device.snmp_v3_priv_key_set ? "Leave blank to keep current" : "At least 8 characters"}>
+              <input type="password" autoComplete="new-password" value={f.v3_priv} onChange={set("v3_priv")} /></Field>}
           </>}
         </>}
         <label className="field check full"><input type="checkbox" checked={!!f.poll_redfish} onChange={set("poll_redfish")} /> Redfish health checks (iDRAC / iLO / XCC)</label>
