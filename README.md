@@ -58,12 +58,14 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **本地 log 保留期（collector 0.3.0）**：中央升級時自動加兩個 nullable 欄位（log：`schema migration: added column sites.local_log_retention_days` 及 `sites.local_log_max_rows`，只第一次）；既有 site 為 NULL = 沿用 collector 預設，行為不變。客戶端 collector 同樣 `docker compose pull && docker compose up -d`；未升級的 collector 照常運作，只是忽略中央設定（UI 顯示 *not reported (collector < 0.3.0)*）。
 
+**資產登記**：中央升級時自動建立新表 `assets`（不改動既有資料），中央 image 新增 `openpyxl`，`up -d --build` 會重建；不涉及 collector。
+
 **Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
 
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 50 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、Mailpit…）
+./scripts/smoke.sh   # 61 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、Mailpit…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -189,6 +191,18 @@ curl -s -X POST localhost:8080/api/sites/1/hosts -H "Authorization: Bearer $TOKE
   -d '{"hostname":"api.acme.test","ip":"10.89.0.99","note":"demo"}'
 ```
 API：`GET|POST /api/sites/{id}/hosts`、`PUT|DELETE /api/sites/{id}/hosts/{hid}`、`POST /api/sites/{id}/hosts/import`（`{"text": "...", "mode": "merge|replace", "dry_run": true}`）。
+
+---
+
+### 4.7 IT 資產登記（Assets）
+
+側欄 **Assets**：按 tenant／site 記錄硬件、序號、IP／MAC、使用者、購買日期、成本及保養／支援到期日；可連結到已受監測的設備。
+
+- 搜尋（tag、名稱、序號、IP、MAC、使用者…）、篩選（tenant、site、類型、狀態、保養）、點擊表頭排序、分頁；保養**已過期**（紅）及 **90 日內到期**（橙）會醒目顯示。
+- **Export CSV**／**Export Excel**：跟隨目前的篩選及排序；Excel 有凍結表頭、自動欄寬，日期為真正的 Excel 日期。
+- **Import**（只限 admin）：CSV 或 .xlsx，欄位與匯出相同（最少要 *Asset tag*、*Name*）；以 Tenant + Asset tag 對應，新的建立、已有的更新；先 **Preview**，任何一列有錯就整批不匯入。
+- admin 可編輯所有 tenant；客戶 viewer 只可查看及匯出自己 tenant 的資產。每次修改有審計記錄（舊值／新值）。
+- API：`GET|POST /api/assets`、`GET|PUT|DELETE /api/assets/{id}`、`GET /api/assets/export.csv`、`GET /api/assets/export.xlsx`、`POST /api/assets/import`（見 `ARCHITECTURE.md` §3.9）。
 
 ---
 

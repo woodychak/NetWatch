@@ -131,3 +131,14 @@
 - **下發**：經現有 `/agent/v1/config`（bump `config_version`）。Collector 不重啟即時套用，以 **process 內的 resolver override** 用於自己的檢查（網站／URL 監測，以及使用 hostname 的設備／TCP 檢查）；**不可修改 /etc/hosts**。HTTPS 仍以原 hostname 作 SNI 及 Host header，憑證驗證及 SSL 到期檢查照常。中央 mapping 優先；否則照常用 DNS 及 Docker `extra_hosts`。
 - **回報**：collector 在 heartbeat 回報已套用的 mapping 數目及版本。
 - **相容**：舊 collector 忽略新欄位；新 collector（0.4.0）配舊中央時行為與現在相同。
+
+## 8. IT 資產登記（Asset register）
+
+> 2026-12 追加：在 NetWatch 內記錄客戶的 IT 資產（硬件、保養、分配），沿用現有 tenant／site 架構及權限。
+
+- **權限**：admin = 所有 tenant、完全編輯；viewer = 只限自己 tenant、唯讀（不可新增／修改／刪除／匯入，看不到其他 tenant 的資產）。
+- **資料**：資產屬於一個 tenant，可選屬於一個 site，並可選連結到現有受監測的設備（Device）。欄位：asset tag（同一 tenant 內唯一）、名稱、類型（server、switch、firewall、AP、NAS、PC/laptop、printer、UPS、phone、other）、品牌、型號、序號、IP、MAC、hostname、位置、使用者、購買日期、供應商、成本（可選）、保養／支援到期日、狀態（in use、spare、repair、retired）、備註、建立／更新時間。驗證 IP／MAC 格式及列舉值。
+- **API**：`/api/assets`，按 tenant 範圍及角色檢查；每次變更寫審計記錄（舊值／新值）。列表支援搜尋、篩選（tenant、site、類型、狀態、保養狀態）、排序、分頁。
+- **UI**：側欄 *Assets* 頁：列表、搜尋／篩選、排序、新增／編輯／刪除、詳細資料；保養 90 日內到期及已過期要醒目顯示。
+- **匯入／匯出**：CSV 匯出及匯入；Excel（.xlsx）匯出須跟隨目前篩選及 tenant 範圍，表頭清楚、日期為真正 Excel 日期（日期格式）、凍結表頭列、自動欄寬；.xlsx 匯入為可選。
+- **Migration**：只新增資料表，可安全套用於現有生產 Postgres，不丟資料。

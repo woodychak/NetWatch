@@ -184,6 +184,20 @@ collector ◄── GET /agent/v1/config  "host_mappings": {version, entries:[{h
   - Heartbeat stats：`host_map_version`、`host_map_count`。
   - 依賴 httpx 0.28／httpcore 1.0 的內部屬性 `_pool._network_backend`（requirements 已固定版本，有測試保護）。
 
+### 3.9 IT 資產登記（SPEC 第 8 節）
+
+- **資料模型**：新表 `assets`（`tenant_id` FK cascade、`site_id` FK SET NULL、`device_id` → `devices` FK SET NULL、`asset_tag`（`UNIQUE(tenant_id, asset_tag)`，API 另作不分大小寫檢查）、`name`、`asset_type`、`status`、品牌／型號／序號、`ip`、`mac`（標準化為 `AA:BB:CC:DD:EE:FF`）、`hostname`（RFC 1123，小寫）、位置、使用者、`purchase_date`／`warranty_expiry`（DATE）、供應商、`cost NUMERIC(12,2)`、備註、`created_at`／`updated_at`）。由 `create_all` 建立（只建缺少的表），不改動既有表。
+- **列舉**：類型 `server|switch|firewall|ap|nas|pc|printer|ups|phone|other`；狀態 `in_use|spare|repair|retired`（`central/app/assets.py` 有顯示名稱，匯入時代碼或顯示名稱都接受）。
+- **保養狀態**：`expired`（< 今日）、`expiring`（今日至 90 日內）、`ok`、`none`（無日期）；以 UTC 日期計算。
+- **API**（`routers/assets.py`）：
+  - `GET /api/assets?q&tenant_id&site_id&type&status&warranty&sort&order&limit&offset` → `{total, items}`；`type`／`status` 可逗號分隔多值；`sort` 白名單（tag、name、type、status、tenant、site、brand、model、ip、location、assigned_user、purchase_date、warranty_expiry、cost、updated_at），NULL 排最後。
+  - `GET /api/assets/{id}`；`POST`、`PUT /api/assets/{id}`、`DELETE /api/assets/{id}`：只限 admin；site／連結設備必須屬於同一 tenant；不可轉移 tenant。
+  - `GET /api/assets/export.csv`、`GET /api/assets/export.xlsx`：與列表相同的篩選、排序及 tenant 範圍（viewer 只匯出自己 tenant），上限 50,000 行。CSV 含 UTF-8 BOM。Excel（openpyxl）：粗體表頭、凍結第一列（`A2`）、自動篩選、按內容自動欄寬（上限 60）、日期為 Excel 日期（`yyyy-mm-dd`）、成本為數字（`#,##0.00`）。
+  - `POST /api/assets/import`：`{format: csv|xlsx, content, tenant_id?, dry_run}`（xlsx 以 base64 傳送，因中央未安裝 multipart）；以 (tenant, asset tag) 對應：新 tag 建立、已有則只更新檔案內有的欄位；先驗證全部列，任何一列錯誤則全部不寫入（400，逐列錯誤）。Tenant／Site／Linked device 欄以名稱對應。
+  - 權限：viewer 讀取／匯出只限自己 tenant（其他 tenant 的資產回 404），寫入 403。
+  - 審計：`asset.create`（`old: null, new`）、`asset.update`（每個改動欄位 `{old, new}`）、`asset.delete`（`old, new: null`）、`asset.import`（每項新增／更新）。
+- **UI**（`web/src/pages/Assets.tsx`）：側欄 *Assets*；搜尋（防抖）、篩選、可點擊排序的表頭、每頁 50；已過期（紅）／90 日內到期（橙）以徽章及列左邊色條標示；詳細資料視窗；新增／編輯表單（site／設備按 tenant 過濾）；Export CSV／Export Excel（跟隨目前篩選）；Import（CSV／.xlsx，先 Preview 再 Import）。
+
 ## 4. RBAC
 
 | 功能 | admin (Zen IT) | viewer (客戶) |
