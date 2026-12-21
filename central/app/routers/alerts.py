@@ -1,5 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,7 +9,8 @@ from .. import audit, serialize
 from ..alerting import engine
 from ..db import get_db
 from ..models import AlertEvent, AlertRecipient, AlertRule, Site, Tenant, User
-from ..schemas import AlertRuleIn, RecipientIn
+from ..schemas import AlertIdsIn, AlertRuleIn, RecipientIn
+from .logs import _like_escape
 from ..security import current_user, ensure_tenant, require_admin, tenant_scope
 
 router = APIRouter(prefix="/api", tags=["alerts"])
@@ -124,14 +127,67 @@ async def delete_recipient(rid: int, request: Request, user: User = Depends(requ
 
 
 @router.get("/alerts")
-async def list_alerts(limit: int = 100, unacked: bool = False, user: User = Depends(current_user),
-                      db: AsyncSession = Depends(get_db)):
-    q = select(AlertEvent).order_by(AlertEvent.created_at.desc()).limit(min(limit, 500))
+async def list_alerts(limit: int = Query(100, ge=1), unacked: bool = False,
+                      q: str | None = Query(None, max_length=200),
+                      severity: Literal["critical", "warning", "info"] | None = None,
+                      tenant_id: int | None = None, site_id: int | None = None, device_id: int | None = None,
+                      user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    stmt = select(AlertEvent).order_by(AlertEvent.created_at.desc(), AlertEvent.id.desc()).limit(min(limit, 500))
     if (scope := tenant_scope(user)) is not None:
-        q = q.where(AlertEvent.tenant_id == scope)
+        # viewers are pinned to their own tenant; a tenant_id filter cannot widen (or move) that scope
+        stmt = stmt.where(AlertEvent.tenant_id == scope)
+    elif tenant_id is not None:
+        stmt = stmt.where(AlertEvent.tenant_id == tenant_id)
+    if site_id is not None:
+        stmt = stmt.where(AlertEvent.site_id == site_id)
+    if device_id is not None:
+        stmt = stmt.where(AlertEvent.device_id == device_id)
+    if severity:
+        stmt = stmt.where(AlertEvent.severity == severity)
     if unacked:
-        q = q.where(AlertEvent.acknowledged.is_(False))
-    return [serialize.alert_event(e) for e in (await db.execute(q)).scalars()]
+        stmt = stmt.where(AlertEvent.acknowledged.is_(False))
+    if q and (term := q.strip().lower()):
+        pat = f"%{_like_escape(term)}%"
+        stmt = stmt.where(or_(func.lower(AlertEvent.title).like(pat, escape="\\"),
+                              func.lower(func.coalesce(AlertEvent.message, "")).like(pat, escape="\\")))
+    return [serialize.alert_event(e) for e in (await db.execute(stmt)).scalars()]
+
+
+def _scoped_ids(user: User, ids: list[int]):
+    """WHERE clause for a bulk action: the requested ids, never outside the caller's tenant."""
+    conds = [AlertEvent.id.in_(sorted(set(ids)))]
+    if (scope := tenant_scope(user)) is not None:
+        conds.append(AlertEvent.tenant_id == scope)
+    return conds
+
+
+# Static paths (/alerts/ack, /alerts/delete) do not clash with /alerts/{event_id}/ack (one more segment).
+@router.post("/alerts/ack")
+async def bulk_ack_alerts(body: AlertIdsIn, request: Request, user: User = Depends(require_admin),
+                          db: AsyncSession = Depends(get_db)):
+    conds = _scoped_ids(user, body.ids)
+    acked = list((await db.execute(select(AlertEvent.id).where(*conds, AlertEvent.acknowledged.is_(False))
+                                   .order_by(AlertEvent.id))).scalars())
+    if acked:
+        await db.execute(update(AlertEvent).where(AlertEvent.id.in_(acked))
+                         .values(acknowledged=True, acknowledged_by=user.email)
+                         .execution_options(synchronize_session=False))
+    await audit.record(db, "alert.ack", user=user, target_type="alert",
+                       detail={"count": len(acked), "ids": acked, "bulk": True}, request=request)
+    return {"acknowledged": len(acked), "ids": acked}
+
+
+@router.post("/alerts/delete")
+async def bulk_delete_alerts(body: AlertIdsIn, request: Request, user: User = Depends(require_admin),
+                             db: AsyncSession = Depends(get_db)):
+    conds = _scoped_ids(user, body.ids)
+    deleted = list((await db.execute(select(AlertEvent.id).where(*conds).order_by(AlertEvent.id))).scalars())
+    if deleted:
+        await db.execute(delete(AlertEvent).where(AlertEvent.id.in_(deleted))
+                         .execution_options(synchronize_session=False))
+    await audit.record(db, "alert.delete", user=user, target_type="alert",
+                       detail={"count": len(deleted), "ids": deleted}, request=request)
+    return {"deleted": len(deleted), "ids": deleted}
 
 
 @router.post("/alerts/{event_id}/ack")

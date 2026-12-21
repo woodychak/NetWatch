@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { SEVERITIES, dt } from "../fmt";
@@ -35,25 +35,147 @@ export default function Alerts() {
   );
 }
 
+const SEVERITY_FILTERS: [string, string][] = [["", "All"], ["critical", "Critical"], ["warning", "Warning"], ["info", "Info"]];
+
+/** Debounce a fast-changing value (the search box) so every keystroke does not hit the API. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
 function Events() {
   const { isAdmin } = useAuth();
+  const [q, setQ] = useState("");
+  const [severity, setSeverity] = useState("");
+  /** "" = everything; "t:<id>" = a whole tenant (admin); "s:<id>" = one site */
+  const [scope, setScope] = useState("");
   const [unacked, setUnacked] = useState(false);
-  const events = useData(() => api<AlertEvent[]>(`/api/alerts?limit=200${unacked ? "&unacked=true" : ""}`), [unacked]);
+  const qDebounced = useDebounced(q.trim(), 300);
+  const sites = useData(() => api<Site[]>("/api/sites"));
+  const tenants = useData(() => (isAdmin ? api<Tenant[]>("/api/tenants") : Promise.resolve([] as Tenant[])), [isAdmin]);
+
+  const query = useMemo(() => {
+    const p = new URLSearchParams({ limit: "200" });
+    if (qDebounced) p.set("q", qDebounced);
+    if (severity) p.set("severity", severity);
+    if (scope.startsWith("t:")) p.set("tenant_id", scope.slice(2));
+    if (scope.startsWith("s:")) p.set("site_id", scope.slice(2));
+    if (unacked) p.set("unacked", "true");
+    return p.toString();
+  }, [qDebounced, severity, scope, unacked]);
+  const events = useData(() => api<AlertEvent[]>(`/api/alerts?${query}`), [query]);
   const [open, setOpen] = useState<AlertEvent | null>(null);
   useLive("alert", () => events.reload());
+
+  // selection (admin only): reset whenever the filters change; drop rows that left the list (live reload)
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  useEffect(() => setSelected(new Set()), [query]);
+  const rows = events.data || [];
+  useEffect(() => {
+    setSelected((cur) => {
+      if (!cur.size) return cur;
+      const visible = new Set(rows.map((e) => e.id));
+      const next = new Set([...cur].filter((id) => visible.has(id)));
+      return next.size === cur.size ? cur : next;
+    });
+  }, [events.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const allSelected = rows.length > 0 && rows.every((e) => selected.has(e.id));
+  const someSelected = selected.size > 0 && !allSelected;
+  const headBox = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (headBox.current) headBox.current.indeterminate = someSelected; }, [someSelected]);
+  const toggle = (id: number) => setSelected((cur) => {
+    const next = new Set(cur);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(rows.map((e) => e.id)));
+
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [bulkError, setBulkError] = useState<unknown>(null);
+  const [notice, setNotice] = useState("");
+  const bulk = async (action: "ack" | "delete") => {
+    setBusy(true); setBulkError(null); setNotice("");
+    try {
+      const r = await api<{ acknowledged?: number; deleted?: number }>(`/api/alerts/${action}`, { body: { ids: [...selected] } });
+      setNotice(action === "ack" ? `Acknowledged ${r.acknowledged ?? 0} alert(s)` : `Deleted ${r.deleted ?? 0} alert(s)`);
+      setSelected(new Set());
+      setConfirmDelete(false);
+      events.reload();
+    } catch (e) {
+      setBulkError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
   const ack = async (id: number) => { await api(`/api/alerts/${id}/ack`, { method: "POST" }); events.reload(); };
+
+  const active = !!(q.trim() || severity || scope || unacked);
+  const clear = () => { setQ(""); setSeverity(""); setScope(""); setUnacked(false); };
+  const sitesOf = (tid: number) => (sites.data || []).filter((s) => s.tenant_id === tid);
+  const cols = isAdmin ? 6 : 5;
+
   return (
     <div className="card">
       <div className="card-head">
         <h2>Alert events</h2>
-        <label className="field check"><input type="checkbox" checked={unacked} onChange={(e) => setUnacked(e.target.checked)} /> Unacknowledged only</label>
+        {isAdmin && selected.size > 0 && (
+          <div className="toolbar">
+            <span className="muted" style={{ fontSize: 12.5 }}>{selected.size} selected</span>
+            <button className="secondary small" disabled={busy} onClick={() => bulk("ack")}>Acknowledge selected ({selected.size})</button>
+            <button className="danger small" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete selected ({selected.size})</button>
+          </div>
+        )}
       </div>
-      <ErrorBox error={events.error} />
+      <div className="filters alert-filters">
+        <Field label="Search">
+          <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title / device / IP" aria-label="Search alerts" style={{ minWidth: 240 }} />
+        </Field>
+        <Field label="Severity">
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
+            {SEVERITY_FILTERS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select>
+        </Field>
+        {isAdmin ? (
+          <Field label="Tenant / site">
+            <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Tenant or site">
+              <option value="">All tenants</option>
+              {(tenants.data || []).map((t) => (
+                <optgroup key={t.id} label={t.name}>
+                  <option value={`t:${t.id}`}>{t.name} — all sites</option>
+                  {sitesOf(t.id).map((s) => <option key={s.id} value={`s:${s.id}`}>{t.name} / {s.name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </Field>
+        ) : (sites.data || []).length > 1 && (
+          <Field label="Site">
+            <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Site">
+              <option value="">All sites</option>
+              {(sites.data || []).map((s) => <option key={s.id} value={`s:${s.id}`}>{s.name}</option>)}
+            </select>
+          </Field>
+        )}
+        <label className="field check" style={{ alignSelf: "center", marginTop: 18 }}>
+          <input type="checkbox" checked={unacked} onChange={(e) => setUnacked(e.target.checked)} /> Unacknowledged only
+        </label>
+        {active && <button type="button" className="ghost small" style={{ alignSelf: "center", marginTop: 18 }} onClick={clear}>Clear filters</button>}
+      </div>
+      {notice && <div className="ok-msg">{notice}</div>}
+      <ErrorBox error={events.error || bulkError} />
       <div className="table-wrap"><table>
-        <thead><tr><th>Time</th><th>Severity</th><th>Alert</th><th>E-mailed to</th><th /></tr></thead>
+        <thead><tr>
+          {isAdmin && <th style={{ width: 28 }}><input ref={headBox} type="checkbox" checked={allSelected} onChange={toggleAll} disabled={!rows.length} aria-label="Select all visible alerts" /></th>}
+          <th>Time</th><th>Severity</th><th>Alert</th><th>E-mailed to</th><th />
+        </tr></thead>
         <tbody>
-          {(events.data || []).map((e) => (
-            <tr key={e.id} className="click" onClick={() => setOpen(e)}>
+          {rows.map((e) => (
+            <tr key={e.id} className={`click${selected.has(e.id) ? " selected" : ""}`} onClick={() => setOpen(e)}>
+              {isAdmin && <td onClick={(x) => x.stopPropagation()}><input type="checkbox" checked={selected.has(e.id)} onChange={() => toggle(e.id)} aria-label={`Select alert ${e.title}`} /></td>}
               <td className="nowrap mono">{dt(e.created_at)}</td>
               <td><StatusBadge status={e.severity} /></td>
               <td>{e.title}{e.origin === "collector" && <> <span className="badge muted" title="Keyword matched on the site collector (local-only site); the log line stays on site">matched on collector</span></>}</td>
@@ -63,9 +185,19 @@ function Events() {
               </td>
             </tr>
           ))}
+          {events.data?.length === 0 && <tr><td colSpan={cols}><Empty>{active ? "No alerts match these filters" : "No alerts"}</Empty></td></tr>}
         </tbody>
       </table></div>
-      {events.data?.length === 0 && <Empty>No alerts</Empty>}
+      {confirmDelete && (
+        <Modal title={`Delete ${selected.size} alert${selected.size === 1 ? "" : "s"}?`} onClose={() => !busy && setConfirmDelete(false)}>
+          <p>The selected alert events are permanently removed from the alert history. This cannot be undone; the deletion is recorded in the audit log.</p>
+          <ErrorBox error={bulkError} />
+          <div className="actions">
+            <button className="secondary" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+            <button className="danger" disabled={busy} onClick={() => bulk("delete")}>{busy ? "Deleting…" : `Delete ${selected.size}`}</button>
+          </div>
+        </Modal>
+      )}
       {open && (
         <Modal title={open.title} onClose={() => setOpen(null)}>
           <dl className="kv">

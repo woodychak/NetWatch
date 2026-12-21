@@ -119,6 +119,14 @@ class AlertRuleIn(BaseModel):
     enabled: bool = True
 
 
+MAX_BULK_ALERT_IDS = 500
+
+
+class AlertIdsIn(BaseModel):
+    """Bulk alert action (ack / delete); capped so one request cannot touch an unbounded set."""
+    ids: list[int] = Field(min_length=1, max_length=MAX_BULK_ALERT_IDS)
+
+
 class RecipientIn(BaseModel):
     scope: Literal["tenant", "site", "rule"]
     scope_id: int
