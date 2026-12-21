@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import httpx
 from sqlalchemy import select, text
 
-from app import clickhouse, db as dbmod, notify
+from app import clickhouse, db as dbmod, notify, status as status_mod
 from app.alerting import engine as alert_engine
 from app.migrate import migrate
 from app.models import (Agent, AlertEvent, AlertRule, Device, Site, Tenant, User, resolve_upload_logs)
@@ -45,6 +45,7 @@ class Env:
         alert_engine.invalidate()
         alert_engine._seen_events.clear()
         alert_engine._last_fired.clear()
+        status_mod.reset()
 
     async def setup(self, *, tenant_upload: bool, site_upload: bool | None):
         dbmod.configure_engine(self.url)

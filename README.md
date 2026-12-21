@@ -62,6 +62,8 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **廠商 profile／硬件健康（collector 0.6.0）**：中央升級時自動加 `devices.component_state`（log：`schema migration: added column devices.component_state`，只第一次），並**在同一次**加入預設告警規則 *Hardware component failure*（`component_health`，critical，cooldown 1 小時；之後如刪除不會再加回）。既有設備的 vendor 值不變（新設備預設 `auto`）。客戶端 collector `docker compose pull && docker compose up -d` 後才有廠商 profile 及 Redfish storage；舊 collector 繼續送原本的指標，中央照常處理（只是沒有元件清單）。新 collector 配舊中央亦可：舊中央把 `auto` 以外的值照舊下發，新增的指標欄位只會被存起來。詳見 §4.10。
 
+**SNMP + Redfish 狀態（collector 0.6.1）**：同時開 SNMP 及 Redfish 的設備，中央按來源分開計算連續失敗次數；只要其中一個來源仍有回應，設備就不會被判 DOWN（失敗的來源會顯示在狀態原因，例如 `redfish unreachable: …`），所有已啟用來源都連續失敗 `device_down_after_failures` 次才判 DOWN。Collector 對 Redfish 更有耐性：每個 HTTP 請求 timeout 20 秒、每台設備最多 2 個並發請求（iDRAC 不喜歡並發 Basic Auth）、storage／韌體細節每 5 分鐘刷新一次，刷新失敗或不完整時沿用上次結果，不會令整次 Redfish poll 失敗。每台設備獨立排程，慢的 Redfish 不會拖慢 SNMP 或其他設備。
+
 **資產登記**：中央升級時自動建立新表 `assets`（不改動既有資料），中央 image 新增 `openpyxl`，`up -d --build` 會重建；不涉及 collector。
 
 **Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
@@ -308,7 +310,7 @@ cd /path/to/collector                     # 原來的目錄
 # (如用 iptables) 先加上面的 REDIRECT 規則
 docker compose pull
 docker compose up -d                      # 用新的 compose；容器會重建，/data volume 保留
-docker compose logs --tail 50 collector   # 應見：NetWatch collector 0.6.0 starting … syslog listening udp/5514 tcp/5514 / tls/6514
+docker compose logs --tail 50 collector   # 應見：NetWatch collector 0.6.1 starting … syslog listening udp/5514 tcp/5514 / tls/6514
 logger -n <collector-host-ip> -P 514 -d "netwatch 514 redirect test"   # 由另一部機測試（util-linux logger, UDP）
 ```
 

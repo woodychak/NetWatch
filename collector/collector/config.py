@@ -2,7 +2,7 @@ import os
 import socket
 from dataclasses import dataclass, field
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 FORBIDDEN_PORTS = {514}
 
 

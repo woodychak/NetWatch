@@ -1,5 +1,11 @@
-"""Device status tracking from collector poll results."""
+"""Device status tracking from collector poll results.
+
+A device can be polled two ways (SNMP and Redfish). Failures and reachability are tracked per (device, source):
+one source failing while the other answers is not an outage (the failing source is shown in status_reason);
+the device goes down only when every enabled source has failed ``device_down_after_failures`` times in a row.
+"""
 import logging
+from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +16,56 @@ from .realtime import hub
 from .schemas import MetricIn
 
 log = logging.getLogger("netwatch.status")
-_failures: dict[int, int] = {}  # device_id -> consecutive failed polls
+SOURCES = ("snmp", "redfish")
+SOURCE_STALE_SECONDS = 600  # a source silent this long (disabled, old collector) no longer counts either way
+
+_failures: dict[tuple[int, str], int] = {}  # (device_id, source) -> consecutive failed polls
+_last: dict[tuple[int, str], dict] = {}     # (device_id, source) -> {"ok": bool, "ts": datetime, "error": str}
+_base_reason: dict[int, str] = {}           # device_id -> last status reason from a reachable source
+
+
+def _aware(ts: datetime) -> datetime:
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
+
+
+def _enabled(dev: Device, current: str) -> list[str]:
+    on = {"snmp": bool(dev.poll_snmp), "redfish": bool(dev.poll_redfish)}
+    return [s for s in SOURCES if on[s] or s == current]
+
+
+def _known(dev_id: int, source: str, now: datetime) -> dict | None:
+    """Last result of one source, unless it is stale."""
+    st = _last.get((dev_id, source))
+    if st is None or (_aware(now) - _aware(st["ts"])).total_seconds() > SOURCE_STALE_SECONDS:
+        return None
+    return st
+
+
+def _failing_notes(dev: Device, current: str, now: datetime) -> list[str]:
+    """Enabled sources that are currently failing, e.g. ``redfish unreachable: timeout (1/2)``."""
+    needed = get_settings().device_down_after_failures
+    notes = []
+    for s in _enabled(dev, current):
+        st = _known(dev.id, s, now)
+        if st and not st["ok"]:
+            n = _failures.get((dev.id, s), 0)
+            notes.append(f"{s} unreachable: {st['error']}" + (f" ({n}/{needed})" if n < needed else ""))
+    return notes
+
+
+def _join(*parts: str) -> str:
+    return "; ".join(p for p in parts if p)[:300]
+
+
+def reset(dev_id: int | None = None) -> None:
+    """Forget failure tracking (all devices, or one)."""
+    for d in (_failures, _last):
+        for k in [k for k in d if dev_id is None or k[0] == dev_id]:
+            del d[k]
+    if dev_id is None:
+        _base_reason.clear()
+    else:
+        _base_reason.pop(dev_id, None)
 
 
 def evaluate(m: MetricIn, data: dict | None = None, faults: list[dict] | None = None) -> tuple[str, str]:
@@ -80,15 +135,35 @@ async def process_metrics(db: AsyncSession, site: Site, metrics: list[MetricIn],
             merged = components.merge_metrics(dev.metrics, m.source, m.data or {}, m.ts)
             state, newly, recovered, _ = components.diff(dev.component_state, m.source, m.data or {}, utcnow())
         status, reason = evaluate(m, merged, components.open_faults(state) if m.reachable else None)
+        key = (dev.id, m.source)
+        prev = _last.get(key)
+        if not m.reachable and prev and _aware(m.ts) <= _aware(prev["ts"]):
+            continue  # same (or older) failed poll of this source delivered again: count it once
         dev.last_poll = utcnow()
+        _last[key] = {"ok": m.reachable, "ts": m.ts, "error": reason if not m.reachable else ""}
         if status == "down":
-            _failures[dev.id] = _failures.get(dev.id, 0) + 1
+            fails = _failures[key] = _failures.get(key, 0) + 1
             needed = get_settings().device_down_after_failures
-            if _failures[dev.id] < needed and dev.status != "down":
-                dev.status_reason = f"{reason} ({_failures[dev.id]}/{needed} failed polls)"[:300]
+            others = [s for s in _enabled(dev, m.source) if s != m.source]
+            peers = {s: _known(dev.id, s, m.ts) for s in others}
+            if any(st and st["ok"] for st in peers.values()):
+                # another source still answers: the device is reachable, only this source is failing
+                if dev.status != "down":
+                    dev.status_reason = _join(_base_reason.get(dev.id, ""), *_failing_notes(dev, m.source, m.ts))
+                continue
+            failing = {s: st for s, st in peers.items() if st}  # known, failing peers
+            all_failed = fails >= needed and all(_failures.get((dev.id, s), 0) >= needed for s in failing)
+            if failing:
+                reason = _join(f"{m.source}: {reason}", *(f"{s}: {st['error']}" for s, st in failing.items()))
+            if not all_failed and dev.status != "down":
+                progress = ", ".join(f"{s} {_failures.get((dev.id, s), 0)}/{needed}" for s in [m.source, *failing])
+                dev.status_reason = f"{reason} ({progress} failed polls)"[:300] if failing else \
+                    f"{reason} ({fails}/{needed} failed polls)"[:300]
                 continue
         else:
-            _failures.pop(dev.id, None)
+            _failures.pop(key, None)
+            _base_reason[dev.id] = reason
+            reason = _join(reason, *_failing_notes(dev, m.source, m.ts))
         if m.reachable:
             dev.last_seen = dev.last_poll
             dev.metrics = merged
