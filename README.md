@@ -64,6 +64,8 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 
 **SNMP + Redfish 狀態（collector 0.6.1）**：同時開 SNMP 及 Redfish 的設備，中央按來源分開計算連續失敗次數；只要其中一個來源仍有回應，設備就不會被判 DOWN（失敗的來源會顯示在狀態原因，例如 `redfish unreachable: …`），所有已啟用來源都連續失敗 `device_down_after_failures` 次才判 DOWN。Collector 對 Redfish 更有耐性：每個 HTTP 請求 timeout 20 秒、每台設備最多 2 個並發請求（iDRAC 不喜歡並發 Basic Auth）、storage／韌體細節每 5 分鐘刷新一次，刷新失敗或不完整時沿用上次結果，不會令整次 Redfish poll 失敗。每台設備獨立排程，慢的 Redfish 不會拖慢 SNMP 或其他設備。
 
+**Telegram 告警**：只需升級中央（`git pull && docker compose up -d --build`），**collector 不用更新**。啟動時自動建立 `telegram_settings`、`telegram_recipients` 表，並加 `alert_events.telegram_notified_to`、`alert_events.telegram_error` 兩個 nullable 欄位（log：`schema migration: added column alert_events.telegram_…`，只第一次）；不動既有資料，預設停用。**沒有必須新增的環境變數**。中央（OCI VM）須可**出站 HTTPS（TCP 443）到 `api.telegram.org`**：OCI 預設 egress 全開，若 Security List／NSG 或主機防火牆限制了 egress，請加上此規則；不需開任何 inbound port。設定步驟見 §5「Telegram」。
+
 **資產登記**：中央升級時自動建立新表 `assets`（不改動既有資料），中央 image 新增 `openpyxl`，`up -d --build` 會重建；不涉及 collector。
 
 **Host mappings（collector 0.4.0）**：中央升級時自動建立 `site_host_mappings` 表並加 `sites.host_map_version`（log：`schema migration: added column sites.host_map_version`，只第一次）；不動既有資料。客戶端 collector `docker compose pull && docker compose up -d` 後才會套用 mapping；未升級的 collector 忽略之（UI 顯示 *not reported (collector < 0.4.0)*）。
@@ -71,7 +73,7 @@ docker compose pull && docker compose up -d      # 在客戶端 collector 主機
 ### 驗證
 
 ```bash
-./scripts/smoke.sh   # 88 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、自動發現（掃描模擬 LAN）、廠商 profile 自動偵測（iDRAC／APC）＋硬件故障告警＋SNMPv3、Mailpit…）
+./scripts/smoke.sh   # 94 項端到端檢查（登入、RBAC、syslog UDP/TCP/TLS、搜尋、CSV、mTLS、URL 監測、upload_logs 兩種模式、Local-only 即時查詢、本地 log 保留期、host mappings、資產登記（CSV／Excel 匯出）、自動發現（掃描模擬 LAN）、廠商 profile 自動偵測（iDRAC／APC）＋硬件故障告警＋SNMPv3、Mailpit、Telegram 設定（只用假 Token，不發訊息）…）
 make test            # 單元測試（central、collector 在容器內跑 pytest；前端 TypeScript 檢查）
 ```
 
@@ -81,7 +83,7 @@ make test            # 單元測試（central、collector 在容器內跑 pytest
 
 | 角色 | Email | 密碼 | 可見範圍 |
 |------|-------|------|----------|
-| Zen IT 管理員 (admin) | `admin@netwatch.example.com` | `Admin123!` | 所有 tenant；可管理設備、URL、告警、SMTP、用戶、agent |
+| Zen IT 管理員 (admin) | `admin@netwatch.example.com` | `Admin123!` | 所有 tenant；可管理設備、URL、告警、SMTP／Telegram、用戶、agent |
 | 客戶唯讀 (viewer) | `viewer@acme.example.com` | `Viewer123!` | 只限 **Acme Corp**（HK-DC1） |
 | 客戶唯讀 (viewer) | `viewer@globex.example.com` | `Viewer123!` | 只限 **Globex Ltd**（SG-DC1；Local-only：*Logs* 頁可即時查詢 collector，中央不儲存 log） |
 
@@ -427,7 +429,20 @@ docker compose start web         # collector 補傳緩衝內容，Collectors 頁
 
 **Agent 註冊／撤銷**：UI *Collectors* 可撤銷 collector（其 mTLS 憑證即時失效），亦可產生新的一次性 enrolment token。
 
-**Email**：*Settings → SMTP* 可修改 host/port/TLS/帳號，並按 **Send test email**。開發環境後端只允許 SMTP host `mailpit`（`NETWATCH_SMTP_ALLOWED_HOSTS`），輸入其他 host 會被拒絕；Mailpit 不會轉發任何郵件。收件人可於 *Alerts → Recipients* 按 tenant／site／告警規則分別設定。
+**Email**：*Settings → E-mail & Telegram* 可修改 host/port/TLS/帳號，並按 **Send test email**。開發環境後端只允許 SMTP host `mailpit`（`NETWATCH_SMTP_ALLOWED_HOSTS`），輸入其他 host 會被拒絕；Mailpit 不會轉發任何郵件。收件人可於 *Alerts → Recipients* 按 tenant／site／告警規則分別設定。
+
+**Telegram**（只限 admin；預設停用）
+1. **建立 bot**：在 Telegram 找 **@BotFather** → `/newbot` → 輸入名稱及以 `bot` 結尾的 username → 取得 Bot Token（格式 `123456789:AA…`）。Token 等同密碼；外洩時用 @BotFather 的 `/revoke` 換新。
+2. **讓 bot 可以發訊息**：個人 → 開啟 bot 對話並按 **Start**；群組 → 把 bot 加入群組；頻道 → 把 bot 加為管理員（可發訊息）。
+3. **取得 chat ID**：在該對話／群組發一則訊息（群組可發 `/start@你的bot`），然後在自己的電腦用瀏覽器開 `https://api.telegram.org/bot<TOKEN>/getUpdates`，讀 `"chat":{"id":…}`（網址含 Token，用後請清除瀏覽記錄）。個人 ID 是正數，群組是負數，supergroup／頻道以 `-100` 開頭；公開頻道可直接用 `@channelusername`。群組升級為 supergroup 後 ID 會變，告警的 Telegram error 會顯示新的 chat ID。
+4. **輸入 Token**：*Settings → E-mail & Telegram → Telegram bot*，貼上 Token、勾選 *Send Telegram notifications*、Save。Token 以 Fernet 加密存於 PostgreSQL（與 SMTP 密碼相同，金鑰由 `NETWATCH_SECRET` 衍生；更改 `NETWATCH_SECRET` 後要重新輸入），API／UI 不會再顯示；留空 = 保留，勾 *Remove the stored token* = 清除。
+5. **測試**：同頁輸入 chat ID 按 **Send test Telegram message**（用已儲存的 Token，未啟用通知亦可測試）。
+6. **收件對象**：*Alerts → Recipients*，Channel 選 *Telegram*，按 tenant／site／告警規則加入 chat ID；與 email 一樣取三層聯集，同一 chat 只收一次。
+
+- 每個告警事件（包括 RECOVERED）在 email 以外同時發 Telegram；沿用同一套連續失敗判定及規則 cooldown，所以狀態反覆的設備不會洗版。
+- 逾時、網絡錯誤、HTTP 429／5xx 最多試 4 次（backoff 1／3／9 秒，429 依 `retry_after`，上限 60 秒）。Telegram 失敗不影響 email 及告警記錄；錯誤顯示在 *Alerts* 頁（已遮罩 Token）。中央在重試期間重啟，該則訊息不會補發（與 email 相同）。
+- 告警內容（設備名稱、IP，Upload 模式的關鍵字告警亦包括命中的 log 行，最多 1000 字元）會經 Telegram 的伺服器；客戶不接受時不要為該 tenant 加 chat ID。與 SMTP 不同，本機開發環境沒有 Telegram 的假伺服器，輸入真 Token 就會發真訊息。
+- 可選環境變數 `NETWATCH_TELEGRAM_API_BASE`（預設 `https://api.telegram.org`）：自建 Bot API server 時才需要，必須是 https。
 
 ---
 
@@ -435,7 +450,7 @@ docker compose start web         # collector 補傳緩衝內容，Collectors 頁
 
 - Syslog 只用 **5514 (UDP/TCP)** 及 **6514 (TLS)**；collector、模擬器及測試腳本都會拒絕 514。
 - 所有 host port 只綁 `127.0.0.1`；模擬設備只在 Docker `simnet` 網絡內。
-- 不連接真實設備；電郵只到本地 Mailpit；seed 只用 `example.com` 及 `.test` 保留網域。
+- 不連接真實設備；電郵只到本地 Mailpit；Telegram 預設停用，測試只用假 Token 及 mock Bot API；seed 只用 `example.com` 及 `.test` 保留網域。
 - Collector → 中央為**出站 mTLS**（內部 CA 簽發 client cert，私鑰不離開 collector）；collector 無法直接接觸中央 API／資料庫。
 - `.env.example` 內的密碼及 `NETWATCH_SECRET` 只供本機開發。
 

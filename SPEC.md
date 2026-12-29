@@ -32,7 +32,7 @@
 - **實時儀表板**：設備 up/down、告警、最新 logs（WebSocket 推送）。
 - **Log 搜尋**：時間範圍、來源 IP、設備、嚴重性（severity）、關鍵字全文搜尋；可匯出 CSV。
 - **告警規則**：例如設備離線、關鍵字如 "HA failover"、"PSU failure"。
-- **通知**：email／Teams webhook。
+- **通知**：email／Telegram Bot／Teams webhook。
 - **Log 保留期**按客戶（tenant）設定；**審計日誌（Audit log）**。
 
 #### 2.2.1 Email 告警需求

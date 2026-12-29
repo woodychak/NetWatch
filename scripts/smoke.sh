@@ -248,6 +248,23 @@ check "send test email" '[ "$(curl -s -X POST $BASE/api/settings/smtp/test -H "$
 sleep 1
 check "test email captured by Mailpit" '[ "$(curl -s "$MAILPIT/api/v1/messages" | json "d[\"total\"]")" -gt "${SUBJ_BEFORE:-0}" ]'
 
+# Telegram: fake token only, notifications stay disabled and no message is sent (never contacts api.telegram.org).
+TG="$BASE/api/settings/telegram"
+tg_code() { curl -s -o /dev/null -w '%{http_code}' -X "$1" "$2" -H "$3" -H 'content-type: application/json' ${4:+-d "$4"}; }
+check "viewer cannot read Telegram settings" '[ "$(tg_code GET $TG "$V")" = 403 ]'
+check "viewer cannot send Telegram test" '[ "$(tg_code POST $TG/test "$V" "{\"chat_id\":\"1\"}")" = 403 ]'
+tg_bad_chat() { tg_code POST "$BASE/api/telegram-recipients" "$A" '{"scope":"tenant","scope_id":1,"chat_id":"not a chat"}'; }
+check "invalid Telegram chat ID refused" '[ "$(tg_bad_chat)" = 422 ]'
+if [ "$(curl -s "$TG" -H "$A" | json 'd["token_set"]')" = False ]; then
+  FAKE="123456789:$(printf 'smokeFAKE%.0s' 1 2 3 4)"
+  check "Telegram test without a token refused" '[ "$(tg_code POST $TG/test "$A" "{\"chat_id\":\"1\"}")" = 400 ]'
+  TG_OUT=$(curl -s -X PUT "$TG" -H "$A" -H 'content-type: application/json' -d "{\"enabled\":false,\"bot_token\":\"$FAKE\"}"; curl -s "$TG" -H "$A")
+  check "Telegram token stored write-only" 'echo "$TG_OUT" | grep -q "\"token_set\":true" && ! echo "$TG_OUT" | grep -q smokeFAKE'
+  check "Telegram token cleared" '[ "$(curl -s -X PUT "$TG" -H "$A" -H "content-type: application/json" -d "{\"clear_token\":true}" | json "d[\"token_set\"]")" = False ]'
+else
+  echo "  - Telegram token already configured: token checks skipped, settings left unchanged"
+fi
+
 check "nothing listens on host port 514" '! (nc -z -w1 127.0.0.1 514 2>/dev/null)'
 check "agent API not exposed on UI port" '[ "$(curl -s -o /dev/null -w %{http_code} $BASE/agent/v1/config)" = 404 ]'
 

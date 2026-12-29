@@ -33,6 +33,9 @@ COLUMNS: list[tuple[str, str, str, list[str]]] = [
     ("assets", "last_seen", "TIMESTAMP WITH TIME ZONE", []),
     # vendor profiles: component fault state for hardware alerts (NULL = baseline on the next poll)
     ("devices", "component_state", "JSON", []),
+    # Telegram: telegram_settings / telegram_recipients are new tables (create_all); delivery result per alert
+    ("alert_events", "telegram_notified_to", "JSON", []),
+    ("alert_events", "telegram_error", "TEXT", []),
 ]
 
 # Run once, in the same start-up that first adds the column: existing installations get the default

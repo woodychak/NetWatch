@@ -1,12 +1,14 @@
+import html
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import audit, notify
+from .. import audit, notify, telegram
 from ..config import get_settings
 from ..crypto import encrypt
 from ..db import get_db
 from ..models import User, utcnow
-from ..schemas import SmtpIn, TestEmailIn
+from ..schemas import SmtpIn, TelegramIn, TestEmailIn, TestTelegramIn
 from ..security import require_admin
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -62,3 +64,55 @@ async def test_smtp(body: TestEmailIn, request: Request, user: User = Depends(re
     if not ok:
         raise HTTPException(502, f"Test email failed: {error}")
     return {"ok": True, "message": f"Test email sent to {body.to} via {s.host}:{s.port}"}
+
+
+def _telegram_out(s) -> dict:
+    return {"enabled": s.enabled, "token_set": bool(s.bot_token_enc), "updated_at": s.updated_at}
+
+
+@router.get("/telegram")
+async def get_telegram(_: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    s = await telegram.get_config(db)
+    await db.commit()
+    return _telegram_out(s)
+
+
+@router.put("/telegram")
+async def put_telegram(body: TelegramIn, request: Request, user: User = Depends(require_admin),
+                       db: AsyncSession = Depends(get_db)):
+    token = (body.bot_token or "").strip()
+    if token and not telegram.valid_token(token):  # never echo the value, not even an invalid one
+        raise HTTPException(400, "The bot token format is not valid (expected 123456789:ABC… from @BotFather)")
+    s = await telegram.get_config(db)
+    cleared = body.clear_token and not token and bool(s.bot_token_enc)
+    if token:
+        s.bot_token_enc = encrypt(token)
+    elif body.clear_token:
+        s.bot_token_enc = None
+    if body.enabled and not s.bot_token_enc:
+        raise HTTPException(400, "Set a bot token to enable Telegram notifications")
+    s.enabled, s.updated_at = body.enabled, utcnow()
+    await audit.record(db, "settings.telegram_update", user=user, target_type="telegram",
+                       detail={"enabled": s.enabled, "token_changed": bool(token), "token_cleared": cleared},
+                       request=request)
+    return _telegram_out(s)
+
+
+@router.post("/telegram/test")
+async def test_telegram(body: TestTelegramIn, request: Request, user: User = Depends(require_admin),
+                        db: AsyncSession = Depends(get_db)):
+    """Uses the saved token; works while notifications are still disabled so the bot can be checked first."""
+    s = await telegram.get_config(db)
+    try:
+        token = telegram.reveal_token(s)
+    except telegram.TelegramError as exc:
+        raise HTTPException(400, str(exc))
+    text = (f"🧪 <b>[NetWatch] Test message</b>\n\nTelegram notifications work.\n"
+            f"<b>Requested by:</b> {html.escape(user.email)}\n<b>Time:</b> {utcnow():%Y-%m-%d %H:%M:%S %Z}")
+    # one attempt: the admin is waiting for the answer and can simply press the button again
+    error = (await telegram.send(token, [body.chat_id], text, attempts=1))[body.chat_id]
+    await audit.record(db, "settings.telegram_test", user=user, target_type="telegram",
+                       detail={"chat_id": body.chat_id, "ok": error is None, "error": error}, request=request)
+    if error:
+        raise HTTPException(502, f"Test message failed: {error}")
+    return {"ok": True, "message": f"Test Telegram message sent to {body.chat_id}"}

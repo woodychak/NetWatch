@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # Empty string disables the restriction (production only).
     smtp_allowed_hosts: str = "mailpit"
 
+    # Telegram Bot API base URL (https only). HTTPS_PROXY is honoured as usual.
+    telegram_api_base: str = "https://api.telegram.org"
+
     seed_demo: bool = True
     # "SITE=token,SITE=token" reusable dev enrolment tokens created by the seed.
     dev_enroll_tokens: str = ""

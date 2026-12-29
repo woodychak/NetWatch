@@ -165,6 +165,18 @@ class AlertRecipient(Base):
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
 
 
+class TelegramRecipient(Base):
+    """Telegram chat that receives alerts, routed like AlertRecipient."""
+
+    __tablename__ = "telegram_recipients"
+    __table_args__ = (UniqueConstraint("scope", "scope_id", "chat_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scope: Mapped[str] = mapped_column(String(16))  # tenant|site|rule
+    scope_id: Mapped[int] = mapped_column(Integer, index=True)
+    chat_id: Mapped[str] = mapped_column(String(64))  # numeric ID (groups are negative) or @channelusername
+    created_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+
+
 class AlertEvent(Base):
     __tablename__ = "alert_events"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -182,6 +194,8 @@ class AlertEvent(Base):
     acknowledged_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notified_to: Mapped[list] = mapped_column(JSON, default=list)
     notify_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    telegram_notified_to: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    telegram_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(TS, default=utcnow, index=True)
 
 
@@ -195,6 +209,14 @@ class SmtpSettings(Base):
     password_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
     from_addr: Mapped[str] = mapped_column(String(200), default="netwatch-alerts@netwatch.example.com")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+
+
+class TelegramSettings(Base):
+    __tablename__ = "telegram_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    bot_token_enc: Mapped[str | None] = mapped_column(Text, nullable=True)  # Fernet; never returned by the API
     updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
 
 

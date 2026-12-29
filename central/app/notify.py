@@ -1,4 +1,6 @@
-"""E-mail notifications. In development the SMTP host is locked to the local Mailpit container."""
+"""Alert notifications: e-mail (here) and Telegram (telegram.py). In development the SMTP host is locked to the
+local Mailpit container."""
+import asyncio
 import html
 import logging
 from email.message import EmailMessage
@@ -8,6 +10,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import db as dbmod
+from . import telegram
 from .config import get_settings
 from .crypto import decrypt
 from .models import AlertEvent, AlertRecipient, Site, SmtpSettings, Tenant
@@ -101,6 +104,17 @@ def render(event: AlertEvent, tenant: str, site: str | None) -> tuple[str, str, 
 
 
 async def notify_event(event_id: int) -> None:
+    """Deliver one alert event on every channel. The channels are independent: a slow or failing one neither
+    delays nor breaks the other."""
+    channels = {"e-mail": _email_event, "Telegram": telegram.notify_event}
+    results = await asyncio.gather(*(send(event_id) for send in channels.values()), return_exceptions=True)
+    for name, res in zip(channels, results):
+        if isinstance(res, Exception):
+            # type only: an unexpected exception text is not guaranteed to be free of secrets
+            log.error("alert %s %s notification crashed: %s", event_id, name, type(res).__name__)
+
+
+async def _email_event(event_id: int) -> None:
     async with dbmod.SessionLocal() as db:
         ev = await db.get(AlertEvent, event_id)
         if not ev:

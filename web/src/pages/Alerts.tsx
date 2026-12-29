@@ -8,6 +8,7 @@ import type { AlertEvent, Site, Tenant } from "../types";
 
 interface Rule { id: number; tenant_id: number | null; name: string; rule_type: string; keyword: string | null; max_severity: number | null; severity: string; cooldown_seconds: number; enabled: boolean }
 interface Recipient { id: number; scope: "tenant" | "site" | "rule"; scope_id: number; scope_name: string | null; email: string }
+interface TgRecipient extends Omit<Recipient, "email"> { chat_id: string }
 
 const RULE_TYPES: Record<string, string> = {
   device_offline: "Device offline / recovered", keyword: "Log keyword", agent_offline: "Collector offline",
@@ -20,7 +21,7 @@ export default function Alerts() {
   const [tab, setTab] = useState<"events" | "rules" | "recipients">("events");
   return (
     <>
-      <div className="page-head"><div><h1>Alerts</h1><p>Alert history, rules and e-mail recipients</p></div></div>
+      <div className="page-head"><div><h1>Alerts</h1><p>Alert history, rules and e-mail / Telegram recipients</p></div></div>
       {isAdmin && (
         <div className="tabs">
           <button className={tab === "events" ? "on" : ""} onClick={() => setTab("events")}>Events</button>
@@ -170,7 +171,7 @@ function Events() {
       <div className="table-wrap"><table>
         <thead><tr>
           {isAdmin && <th style={{ width: 28 }}><input ref={headBox} type="checkbox" checked={allSelected} onChange={toggleAll} disabled={!rows.length} aria-label="Select all visible alerts" /></th>}
-          <th>Time</th><th>Severity</th><th>Alert</th><th>E-mailed to</th><th />
+          <th>Time</th><th>Severity</th><th>Alert</th><th>Notified</th><th />
         </tr></thead>
         <tbody>
           {rows.map((e) => (
@@ -179,7 +180,11 @@ function Events() {
               <td className="nowrap mono">{dt(e.created_at)}</td>
               <td><StatusBadge status={e.severity} /></td>
               <td>{e.title}{e.origin === "collector" && <> <span className="badge muted" title="Keyword matched on the site collector (local-only site); the log line stays on site">matched on collector</span></>}</td>
-              <td style={{ fontSize: 12.5 }}>{e.notified_to.length ? e.notified_to.join(", ") : <span className="muted">{e.notify_error || "pending"}</span>}</td>
+              <td style={{ fontSize: 12.5 }}>
+                {e.notified_to.length ? e.notified_to.join(", ") : <span className="muted">{e.notify_error || "pending"}</span>}
+                {e.telegram_notified_to.length > 0 && <div>Telegram: {e.telegram_notified_to.join(", ")}</div>}
+                {e.telegram_error && <div className="muted">Telegram failed: {e.telegram_error}</div>}
+              </td>
               <td onClick={(x) => x.stopPropagation()} className="nowrap">
                 {e.acknowledged ? <span className="muted">ack · {e.acknowledged_by}</span> : isAdmin && <button className="secondary small" onClick={() => ack(e.id)}>Acknowledge</button>}
               </td>
@@ -206,6 +211,8 @@ function Events() {
             <dt>Evaluated</dt><dd>{open.origin === "collector" ? "On the site collector (local-only logs)" : "Central"}</dd>
             <dt>E-mailed to</dt><dd>{open.notified_to.join(", ") || "—"}</dd>
             {open.notify_error && <><dt>E-mail error</dt><dd>{open.notify_error}</dd></>}
+            {open.telegram_notified_to.length > 0 && <><dt>Telegram chats</dt><dd>{open.telegram_notified_to.join(", ")}</dd></>}
+            {open.telegram_error && <><dt>Telegram error</dt><dd>{open.telegram_error}</dd></>}
           </dl>
           <pre className="note mono" style={{ whiteSpace: "pre-wrap", marginTop: 12 }}>{open.message}</pre>
         </Modal>
@@ -276,32 +283,44 @@ function RuleForm({ rule, tenants, onClose, onSaved }: { rule: Partial<Rule>; te
 
 function Recipients() {
   const recips = useData(() => api<Recipient[]>("/api/recipients"));
+  const chats = useData(() => api<TgRecipient[]>("/api/telegram-recipients"));
   const tenants = useData(() => api<Tenant[]>("/api/tenants"));
   const sites = useData(() => api<Site[]>("/api/sites"));
   const rules = useData(() => api<Rule[]>("/api/alert-rules"));
   const [scope, setScope] = useState<"tenant" | "site" | "rule">("tenant");
   const [scopeId, setScopeId] = useState("");
-  const [email, setEmail] = useState("");
+  const [channel, setChannel] = useState<"email" | "telegram">("email");
+  const [address, setAddress] = useState("");
   const [error, setError] = useState<unknown>(null);
   const options = scope === "tenant" ? (tenants.data || []).map((t) => [t.id, t.name]) : scope === "site" ? (sites.data || []).map((s) => [s.id, `${s.tenant_name} / ${s.name}`]) : (rules.data || []).map((r) => [r.id, r.name]);
   const add = async () => {
     try {
-      await api("/api/recipients", { body: { scope, scope_id: Number(scopeId || options[0]?.[0]), email } });
-      setEmail(""); setError(null); recips.reload();
+      const target = { scope, scope_id: Number(scopeId || options[0]?.[0]) };
+      if (channel === "email") { await api("/api/recipients", { body: { ...target, email: address } }); recips.reload(); }
+      else { await api("/api/telegram-recipients", { body: { ...target, chat_id: address } }); chats.reload(); }
+      setAddress(""); setError(null);
     } catch (e) { setError(e); }
   };
   const del = async (id: number) => { await api(`/api/recipients/${id}`, { method: "DELETE" }); recips.reload(); };
+  const delChat = async (id: number) => { await api(`/api/telegram-recipients/${id}`, { method: "DELETE" }); chats.reload(); };
+  const all = [
+    ...(recips.data || []).map((r) => ({ key: `e${r.id}`, scope: r.scope, scope_name: r.scope_name, label: r.email, via: "e-mail", remove: () => del(r.id) })),
+    ...(chats.data || []).map((r) => ({ key: `t${r.id}`, scope: r.scope, scope_name: r.scope_name, label: r.chat_id, via: "Telegram", remove: () => delChat(r.id) })),
+  ];
   const groups: ["tenant" | "site" | "rule", string][] = [["tenant", "Per tenant"], ["site", "Per site"], ["rule", "Per alert rule"]];
   return (
     <>
       <div className="card">
         <div className="card-head"><h2>Add recipient</h2></div>
-        <p className="note">An alert is e-mailed to the union of its tenant's, site's and rule's recipients. In local development all mail goes to Mailpit (<a href="http://127.0.0.1:8025" target="_blank" rel="noreferrer">127.0.0.1:8025</a>) — nothing leaves your machine.</p>
+        <p className="note">An alert is sent to the union of its tenant's, site's and rule's recipients, by e-mail and (when enabled in Settings) Telegram. In local development all mail goes to Mailpit (<a href="http://127.0.0.1:8025" target="_blank" rel="noreferrer">127.0.0.1:8025</a>); Telegram messages go to the real Telegram service.</p>
         <div className="filters mt">
           <Field label="Level"><select value={scope} onChange={(e) => { setScope(e.target.value as any); setScopeId(""); }}><option value="tenant">Tenant</option><option value="site">Site</option><option value="rule">Alert rule</option></select></Field>
           <Field label={scope}><select value={scopeId} onChange={(e) => setScopeId(e.target.value)}>{options.map(([id, n]) => <option key={id} value={id}>{n}</option>)}</select></Field>
-          <Field label="E-mail address"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="noc@customer.example.com" style={{ minWidth: 240 }} /></Field>
-          <button onClick={add} disabled={!email}>Add</button>
+          <Field label="Channel"><select value={channel} onChange={(e) => { setChannel(e.target.value as any); setAddress(""); setError(null); }}><option value="email">E-mail</option><option value="telegram">Telegram</option></select></Field>
+          {channel === "email"
+            ? <Field label="E-mail address"><input type="email" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="noc@customer.example.com" style={{ minWidth: 240 }} /></Field>
+            : <Field label="Telegram chat ID" hint="User, group (negative) or channel ID, or @channelusername"><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="-1001234567890" spellCheck={false} style={{ minWidth: 240 }} /></Field>}
+          <button onClick={add} disabled={!address.trim()}>Add</button>
         </div>
         <ErrorBox error={error} />
       </div>
@@ -309,13 +328,13 @@ function Recipients() {
         {groups.map(([g, label]) => (
           <div className="card" key={g} style={{ marginTop: 0 }}>
             <h3>{label}</h3>
-            {(recips.data || []).filter((r) => r.scope === g).map((r) => (
-              <div key={r.id} className="toolbar" style={{ justifyContent: "space-between", padding: "5px 0", borderBottom: "1px solid var(--line)" }}>
-                <div><div>{r.email}</div><div className="muted" style={{ fontSize: 12 }}>{r.scope_name}</div></div>
-                <button className="ghost small" onClick={() => del(r.id)} aria-label={`Remove ${r.email}`}>✕</button>
+            {all.filter((r) => r.scope === g).map((r) => (
+              <div key={r.key} className="toolbar" style={{ justifyContent: "space-between", padding: "5px 0", borderBottom: "1px solid var(--line)" }}>
+                <div><div>{r.label}</div><div className="muted" style={{ fontSize: 12 }}>{r.via} · {r.scope_name}</div></div>
+                <button className="ghost small" onClick={r.remove} aria-label={`Remove ${r.label}`}>✕</button>
               </div>
             ))}
-            {!(recips.data || []).some((r) => r.scope === g) && <Empty>None</Empty>}
+            {!all.some((r) => r.scope === g) && <Empty>None</Empty>}
           </div>
         ))}
       </div>

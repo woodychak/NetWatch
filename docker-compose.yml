@@ -64,6 +64,7 @@ services:
       NETWATCH_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-netwatch-dev}
       NETWATCH_SECRET: ${NETWATCH_SECRET:-dev-secret-change-me}
       NETWATCH_SMTP_ALLOWED_HOSTS: mailpit
+      NETWATCH_TELEGRAM_API_BASE: ${NETWATCH_TELEGRAM_API_BASE:-https://api.telegram.org}
       NETWATCH_DEV_ENROLL_TOKENS: HK-DC1=dev-enroll-hk-dc1,SG-DC1=dev-enroll-sg-dc1
     volumes: [certs:/certs]
     depends_on:

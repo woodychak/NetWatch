@@ -55,7 +55,8 @@ export interface LocalLogResult {
 }
 export interface AlertEvent {
   id: number; rule_id: number | null; tenant_id: number; site_id: number | null; device_id: number | null; title: string; message: string;
-  severity: string; origin: "central" | "collector"; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null; created_at: string;
+  severity: string; origin: "central" | "collector"; acknowledged: boolean; acknowledged_by: string | null; notified_to: string[]; notify_error: string | null;
+  telegram_notified_to: string[]; telegram_error: string | null; created_at: string;
 }
 export interface Monitor {
   id: number; site_id: number; site_name: string | null; tenant_id: number | null; tenant_name: string | null; name: string; url: string;

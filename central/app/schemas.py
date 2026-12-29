@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from .telegram import normalize_chat_id
+
 
 class LoginIn(BaseModel):
     email: str
@@ -131,6 +133,34 @@ class RecipientIn(BaseModel):
     scope: Literal["tenant", "site", "rule"]
     scope_id: int
     email: EmailStr
+
+
+class TelegramRecipientIn(BaseModel):
+    scope: Literal["tenant", "site", "rule"]
+    scope_id: int
+    chat_id: str = Field(max_length=64)
+
+    @field_validator("chat_id")
+    @classmethod
+    def _chat_id(cls, v: str) -> str:
+        return normalize_chat_id(v)
+
+
+class TelegramIn(BaseModel):
+    enabled: bool = False
+    # Write-only. None / blank = keep the stored token. The format is checked in the router, not here, because
+    # a 422 response echoes the rejected input.
+    bot_token: str | None = None
+    clear_token: bool = False  # delete the stored token (a new token in the same request wins)
+
+
+class TestTelegramIn(BaseModel):
+    chat_id: str = Field(max_length=64)
+
+    @field_validator("chat_id")
+    @classmethod
+    def _chat_id(cls, v: str) -> str:
+        return normalize_chat_id(v)
 
 
 class SmtpIn(BaseModel):

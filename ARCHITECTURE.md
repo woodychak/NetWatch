@@ -87,6 +87,7 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
 - 收件人可設於 **tenant / site / rule** 三個層級，每層可多個地址；觸發時取聯集。
 - SMTP 設定頁（host、port、TLS 模式 none/starttls/ssl、帳號、密碼、寄件人）＋「發送測試電郵」。
 - **安全**：`SMTP_ALLOWED_HOSTS=mailpit`（開發預設）— 後端拒絕任何非 allowlist 的 SMTP host，所以即使 UI 輸入其他 host，郵件也只會到本地 Mailpit。Seed 資料只用 `example.com`／`*.test` 保留網域。
+- **Telegram**（`telegram.py`）：Bot API `sendMessage`（HTTPS，HTML parse mode，內容全部 escape）。`telegram_settings`（單列，Token 以 Fernet 加密、API 只回傳 `token_set`）及 `telegram_recipients`（與 email 收件人相同的 tenant／site／rule 路由）。cooldown 在告警引擎內、事件產生之前，因此兩個 channel 共用。`notify.notify_event` 並行送 email 及 Telegram，互不影響；結果分別記於 `alert_events.notified_to／notify_error` 及 `telegram_notified_to／telegram_error`。Token 在 URL 內，所以 `httpx` 的 request log 已關閉，所有錯誤訊息遮罩 Token。全部在中央執行，collector 不涉及。
 
 ### 3.5 網站可用性監測（SPEC 第 5 節）
 - **資料模型**：`url_monitors`（屬於某 site）：`url`（http/https）、`interval_seconds`（預設 60）、`timeout_seconds`、`expected_status`、可選 `keyword`、`down_threshold_seconds`（預設 300）、`ssl_warn_days`（預設 14）、`verify_tls`、`enabled`；狀態欄位：`status`（up / failing / down / unknown）、`down_since`、`down_alerted`、`last_response_ms`、`last_error`、`ssl_expires_at`、`ssl_alerted_for`。
@@ -105,7 +106,7 @@ MVP 用 **兩個 tenant / 兩個 site / 兩部 collector** 示範多租戶隔離
   - 控制頁面 / API 綁定 `127.0.0.1:8090`（例如 `curl -X POST localhost:8090/api/sites/shop/down`）。
 
 ### 3.6 審計日誌
-登入（成功/失敗）、所有新增/修改/刪除、SMTP 設定變更、測試電郵、token 產生、agent 撤銷等，寫入 PostgreSQL `audit_logs`，admin 可在 UI 查看。Log 模式變更另記錄原值（`upload_logs_from`）。
+登入（成功/失敗）、所有新增/修改/刪除、SMTP／Telegram 設定變更（不記 Token）、測試電郵／訊息、token 產生、agent 撤銷等，寫入 PostgreSQL `audit_logs`，admin 可在 UI 查看。Log 模式變更另記錄原值（`upload_logs_from`）。
 
 ### 3.7 Log 上傳選項：upload_logs / Local-only（SPEC 第 6 節）
 
@@ -263,7 +264,7 @@ central status.process_metrics
 | 查看設備 / 狀態 / logs / 告警 | 全部 tenant | 只限自己 tenant |
 | CSV 匯出 | ✓ | ✓（自己 tenant） |
 | 管理 tenant/site/device/agent/token | ✓ | ✗ |
-| 告警規則、收件人、SMTP | ✓ | ✗ |
+| 告警規則、收件人、SMTP、Telegram | ✓ | ✗ |
 | 用戶管理、審計日誌 | ✓ | ✗ |
 
 後端所有查詢強制加上 tenant scope（viewer 無法透過改參數讀取其他 tenant）。
@@ -299,14 +300,15 @@ NetWatch/
 │   │   ├── db.py / models.py   # SQLAlchemy models
 │   │   ├── schemas.py          # Pydantic schemas
 │   │   ├── security.py         # JWT、bcrypt、RBAC dependency、tenant scope
-│   │   ├── crypto.py           # Fernet（SMTP/設備密碼加密）
+│   │   ├── crypto.py           # Fernet（SMTP／Telegram／設備密碼加密）
 │   │   ├── pki.py              # CSR 簽發、fingerprint
 │   │   ├── clickhouse.py       # log 寫入/查詢、schema
 │   │   ├── realtime.py         # WebSocket hub
 │   │   ├── alerting.py         # 告警引擎（keyword / offline / component / cooldown）
 │   │   ├── components.py       # 硬件元件故障、SNMP＋Redfish 指標合併、故障 diff
 │   │   ├── webmon.py           # URL 監測狀態機（down 門檻、recovered、SSL 提醒）
-│   │   ├── notify.py           # SMTP 發送、收件人解析、allowlist
+│   │   ├── notify.py           # 通知分派、SMTP 發送、收件人解析、allowlist
+│   │   ├── telegram.py         # Telegram Bot API 發送、chat 路由、訊息格式、重試
 │   │   ├── audit.py, seed.py, jobs.py
 │   │   └── routers/            # auth, tenants, sites, devices, agents, agent_api,
 │   │                           # logs, alerts, settings, users, audit, dashboard, ws,

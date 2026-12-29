@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import audit, serialize
 from ..alerting import engine
 from ..db import get_db
-from ..models import AlertEvent, AlertRecipient, AlertRule, Site, Tenant, User
-from ..schemas import AlertIdsIn, AlertRuleIn, RecipientIn
+from ..models import AlertEvent, AlertRecipient, AlertRule, Site, TelegramRecipient, Tenant, User
+from ..schemas import AlertIdsIn, AlertRuleIn, RecipientIn, TelegramRecipientIn
 from .logs import _like_escape
 from ..security import current_user, ensure_tenant, require_admin, tenant_scope
 
@@ -77,23 +77,25 @@ async def delete_rule(rule_id: int, request: Request, user: User = Depends(requi
     if not r:
         raise HTTPException(404, "Not found")
     await db.delete(r)
-    for rec in (await db.execute(select(AlertRecipient).where(AlertRecipient.scope == "rule",
-                                                             AlertRecipient.scope_id == rule_id))).scalars():
-        await db.delete(rec)
+    for model in (AlertRecipient, TelegramRecipient):
+        for rec in (await db.execute(select(model).where(model.scope == "rule", model.scope_id == rule_id))).scalars():
+            await db.delete(rec)
     await _push_keyword_rules(db, (r.rule_type, r.tenant_id))
     await audit.record(db, "alert_rule.delete", user=user, target_type="alert_rule", target_id=rule_id,
                        detail={"name": r.name}, request=request)
     engine.invalidate()
 
 
+async def _scope_names(db: AsyncSession) -> dict[str, dict[int, str]]:
+    return {scope: dict((await db.execute(select(m.id, m.name))).all())
+            for scope, m in (("tenant", Tenant), ("site", Site), ("rule", AlertRule))}
+
+
 @router.get("/recipients")
 async def list_recipients(_: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
     rows = (await db.execute(select(AlertRecipient).order_by(AlertRecipient.scope, AlertRecipient.scope_id,
                                                              AlertRecipient.email))).scalars().all()
-    tenants = dict((await db.execute(select(Tenant.id, Tenant.name))).all())
-    sites = dict((await db.execute(select(Site.id, Site.name))).all())
-    rules = dict((await db.execute(select(AlertRule.id, AlertRule.name))).all())
-    names = {"tenant": tenants, "site": sites, "rule": rules}
+    names = await _scope_names(db)
     return [{"id": r.id, "scope": r.scope, "scope_id": r.scope_id, "scope_name": names[r.scope].get(r.scope_id),
              "email": r.email} for r in rows]
 
@@ -124,6 +126,43 @@ async def delete_recipient(rid: int, request: Request, user: User = Depends(requ
     await db.delete(r)
     await audit.record(db, "recipient.delete", user=user, target_type=r.scope, target_id=r.scope_id,
                        detail={"email": r.email}, request=request)
+
+
+@router.get("/telegram-recipients")
+async def list_telegram_recipients(_: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    R = TelegramRecipient
+    rows = (await db.execute(select(R).order_by(R.scope, R.scope_id, R.chat_id))).scalars().all()
+    names = await _scope_names(db)
+    return [{"id": r.id, "scope": r.scope, "scope_id": r.scope_id, "scope_name": names[r.scope].get(r.scope_id),
+             "chat_id": r.chat_id} for r in rows]
+
+
+@router.post("/telegram-recipients", status_code=201)
+async def add_telegram_recipient(body: TelegramRecipientIn, request: Request, user: User = Depends(require_admin),
+                                 db: AsyncSession = Depends(get_db)):
+    model = {"tenant": Tenant, "site": Site, "rule": AlertRule}[body.scope]
+    if not await db.get(model, body.scope_id):
+        raise HTTPException(400, f"Unknown {body.scope}")
+    r = TelegramRecipient(scope=body.scope, scope_id=body.scope_id, chat_id=body.chat_id)
+    db.add(r)
+    try:
+        await db.flush()
+    except IntegrityError:
+        raise HTTPException(409, "Chat ID already exists for this scope")
+    await audit.record(db, "telegram_recipient.create", user=user, target_type=body.scope, target_id=body.scope_id,
+                       detail={"chat_id": r.chat_id}, request=request)
+    return {"id": r.id, "scope": r.scope, "scope_id": r.scope_id, "chat_id": r.chat_id}
+
+
+@router.delete("/telegram-recipients/{rid}", status_code=204)
+async def delete_telegram_recipient(rid: int, request: Request, user: User = Depends(require_admin),
+                                    db: AsyncSession = Depends(get_db)):
+    r = await db.get(TelegramRecipient, rid)
+    if not r:
+        raise HTTPException(404, "Not found")
+    await db.delete(r)
+    await audit.record(db, "telegram_recipient.delete", user=user, target_type=r.scope, target_id=r.scope_id,
+                       detail={"chat_id": r.chat_id}, request=request)
 
 
 @router.get("/alerts")

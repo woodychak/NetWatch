@@ -6,17 +6,18 @@ import DiscoverySettingsPanel from "./DiscoverySettings";
 import type { Site, Tenant } from "../types";
 
 interface Smtp { host: string; port: number; security: string; username: string; password_set: boolean; from_addr: string; enabled: boolean; allowed_hosts: string[] }
+interface Telegram { enabled: boolean; token_set: boolean }
 
 export default function Settings() {
   const [tab, setTab] = useState<"smtp" | "tenants">("smtp");
   return (
     <>
-      <div className="page-head"><div><h1>Settings</h1><p>E-mail delivery, tenants and sites</p></div></div>
+      <div className="page-head"><div><h1>Settings</h1><p>E-mail and Telegram delivery, tenants and sites</p></div></div>
       <div className="tabs">
-        <button className={tab === "smtp" ? "on" : ""} onClick={() => setTab("smtp")}>SMTP / e-mail</button>
+        <button className={tab === "smtp" ? "on" : ""} onClick={() => setTab("smtp")}>E-mail & Telegram</button>
         <button className={tab === "tenants" ? "on" : ""} onClick={() => setTab("tenants")}>Tenants & sites</button>
       </div>
-      {tab === "smtp" ? <SmtpSettings /> : <TenantsSites />}
+      {tab === "smtp" ? <><SmtpSettings /><TelegramSettings /></> : <TenantsSites />}
     </>
   );
 }
@@ -69,6 +70,59 @@ function SmtpSettings() {
         <p className="note mt">
           Development safety lock: the backend only talks to these SMTP hosts: <b>{smtp.data?.allowed_hosts.join(", ") || "any"}</b>.
           Mailpit captures every message locally — open <a href="http://127.0.0.1:8025" target="_blank" rel="noreferrer">127.0.0.1:8025</a> to read them. No mail is relayed to real addresses.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function TelegramSettings() {
+  const cfg = useData(() => api<Telegram>("/api/settings/telegram"));
+  const [enabled, setEnabled] = useState(false);
+  const [token, setToken] = useState("");
+  const [clear, setClear] = useState(false);
+  const [chatId, setChatId] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (cfg.data) setEnabled(cfg.data.enabled); }, [cfg.data]);
+  if (!cfg.data) return <ErrorBox error={cfg.error} />;
+  const save = async () => {
+    setMsg(null); setError(null);
+    try {
+      await api("/api/settings/telegram", { method: "PUT", body: { enabled, bot_token: token.trim() || null, clear_token: clear } });
+      setToken(""); setClear(false); setMsg("Telegram settings saved"); cfg.reload();
+    } catch (e) { setError(e); }
+  };
+  const test = async () => {
+    setMsg(null); setError(null); setBusy(true);
+    try { const r = await api<{ message: string }>("/api/settings/telegram/test", { body: { chat_id: chatId } }); setMsg(r.message); }
+    catch (e) { setError(e); } finally { setBusy(false); }
+  };
+  return (
+    <div className="grid-2 mt">
+      <div className="card" style={{ marginTop: 0 }}>
+        <div className="card-head"><h2>Telegram bot</h2></div>
+        <div className="form-grid">
+          <div className="full"><Field label="Bot token" hint={cfg.data.token_set ? "Stored (encrypted). Leave blank to keep." : "From @BotFather, like 123456789:AA…; stored encrypted and never shown again."}>
+            <input type="password" value={token} onChange={(e) => setToken(e.target.value)} disabled={clear} autoComplete="new-password" spellCheck={false} />
+          </Field></div>
+          {cfg.data.token_set && <label className="field check full"><input type="checkbox" checked={clear} onChange={(e) => { setClear(e.target.checked); if (e.target.checked) { setToken(""); setEnabled(false); } }} /> Remove the stored token</label>}
+          <label className="field check full"><input type="checkbox" checked={enabled} disabled={clear} onChange={(e) => setEnabled(e.target.checked)} /> Send Telegram notifications</label>
+        </div>
+        <div className="actions"><button onClick={save}>Save settings</button></div>
+      </div>
+      <div className="card" style={{ marginTop: 0 }}>
+        <div className="card-head"><h2>Send test Telegram message</h2></div>
+        <div className="filters">
+          <Field label="Chat ID"><input value={chatId} onChange={(e) => setChatId(e.target.value)} placeholder="-1001234567890 or @channel" spellCheck={false} style={{ minWidth: 240 }} /></Field>
+          <button onClick={test} disabled={busy || !chatId.trim() || !cfg.data.token_set}>{busy ? "Sending…" : "Send test Telegram message"}</button>
+        </div>
+        {msg && <div className="ok-msg">{msg}</div>}
+        <ErrorBox error={error} />
+        <p className="note mt">
+          The test uses the saved token. Add the bot to the group or channel first (a user must press Start in the bot's chat).
+          Choose which chats receive alerts per tenant, site or rule in <b>Alerts → Recipients</b>. Alert text is sent to Telegram's servers.
         </p>
       </div>
     </div>

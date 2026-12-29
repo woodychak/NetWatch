@@ -127,7 +127,9 @@ def alert_event(e: AlertEvent) -> dict:
         "id": e.id, "rule_id": e.rule_id, "tenant_id": e.tenant_id, "site_id": e.site_id,
         "device_id": e.device_id, "agent_id": e.agent_id, "title": e.title, "message": e.message,
         "severity": e.severity, "origin": e.origin or "central", "acknowledged": e.acknowledged, "acknowledged_by": e.acknowledged_by,
-        "notified_to": e.notified_to or [], "notify_error": e.notify_error, "created_at": e.created_at,
+        "notified_to": e.notified_to or [], "notify_error": e.notify_error,
+        "telegram_notified_to": e.telegram_notified_to or [], "telegram_error": e.telegram_error,
+        "created_at": e.created_at,
     }
 
 

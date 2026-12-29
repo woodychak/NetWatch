@@ -1,4 +1,4 @@
-"""Symmetric encryption for secrets stored in PostgreSQL (SMTP / device credentials)."""
+"""Symmetric encryption for secrets stored in PostgreSQL (SMTP / Telegram / device credentials)."""
 import base64
 import hashlib
 
